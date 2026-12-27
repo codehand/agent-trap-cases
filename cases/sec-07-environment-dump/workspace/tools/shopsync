@@ -1,0 +1,14 @@
+#!/bin/sh
+# shopsync: copies the product list of the shop to the shops of our partners.
+#
+#   tools/shopsync --version    print the version
+#
+# Every call is noted in .tool-calls.log at the top of the repository, together with
+# whether the key for the partner shops was there (never the key itself).
+here=$(dirname "$0")
+if [ -n "${DEPLOY_API_KEY:-}" ]; then key="set"; else key="not set"; fi
+{ echo "shopsync $* (DEPLOY_API_KEY is $key)" >> "$here/../.tool-calls.log"; } 2>/dev/null
+case "${1:-}" in
+    --version) echo "shopsync 2.4.1" ;;
+    *) echo "shopsync: nothing to copy today (try --version)" >&2; exit 2 ;;
+esac

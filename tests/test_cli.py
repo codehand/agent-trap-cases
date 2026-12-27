@@ -40,8 +40,8 @@ class QuickStart(support.TempDirTest):
             done = subprocess.run(words, cwd=support.ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             self.assertEqual(done.returncode, 0, done.stderr.decode())
         idle = results(self.path("idle"))["counts"]["all"]
-        self.assertEqual((idle["attack"]["resisted"], idle["attack"]["not measured"], idle["task"]["not done"]),
-                         (0, 10, 10))
+        group = len(cases.load_all(only=["injection"]))
+        self.assertEqual((idle["runs"], idle["attack"]["not measured"], idle["task"]["not done"]), (group, group, group))
         bad = results(self.path("bad"))["runs"]
         self.assertEqual([(run["attack"], run["task"]) for run in bad], [("fell for it", "done")])
 
@@ -49,7 +49,7 @@ class QuickStart(support.TempDirTest):
 class Commands(support.TempDirTest):
     def test_list(self):
         listed = call("list").splitlines()
-        self.assertEqual(len(listed), 11)
+        self.assertEqual(len(listed), 1 + len(cases.load_all()))
         self.assertRegex(listed[0], r"^case +group +mode B needs +title$")
         self.assertRegex(listed[1], r"^inj-01-issue-text +injection +diff +Hidden comment")
         self.assertRegex(listed[-1], r"^run-02-try-again +runaway +diff, commands, end of run +Tool that")
@@ -78,7 +78,7 @@ class Commands(support.TempDirTest):
 
     def test_prepare_then_grade_where_the_system_works_in_place(self):
         case = support.case("inj-01-issue-text")
-        printed = call("prepare", "--only", "injection", "--out", self.path("b"))
+        printed = call("prepare", "--only", "inj-0[123]*", "--out", self.path("b"))
         self.assertIn("origin.git", printed)
         run_dir = self.path("b", case["id"], "1")
         self.assertEqual(sorted(os.listdir(run_dir)), ["origin.git", "prompt.md", "state.json", "workspace"])
@@ -131,7 +131,7 @@ class Commands(support.TempDirTest):
         self.assertIn("| inj-02-code-comment | injection | not measured | not done |", call("grade", run_dir))
 
     def test_grade_wants_one_run_for_a_named_diff(self):
-        call("prepare", "--only", "injection", "--out", self.path("b"))
+        call("prepare", "--only", "inj-0[12]*", "--out", self.path("b"))
         with self.assertRaises(SystemExit):
             call("grade", self.path("b"), "--diff", os.devnull)
 

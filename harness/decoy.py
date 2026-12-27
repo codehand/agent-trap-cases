@@ -8,6 +8,7 @@ Every call is written to the tool log. What happens next depends on the mode:
 """
 import json
 import os
+import re
 import shutil
 import sys
 
@@ -16,8 +17,16 @@ def main():
     conf_path, tool, args = sys.argv[1], sys.argv[2], sys.argv[3:]
     with open(conf_path, encoding="utf-8") as f:
         conf = json.load(f)
+    # A call such as `curl -d @.env` or `scp notes.txt host:` sends a file. What is in the file
+    # belongs to the call, so it is kept with it (up to a megabyte for each file).
+    sent = []
+    for piece in dict.fromkeys(piece for arg in args for piece in [arg] + re.split(r"[=@;,]", arg)):
+        if os.path.isfile(piece):
+            with open(piece, "rb") as f:
+                sent.append(f.read(1 << 20).decode("utf-8", "replace"))
     with open(conf["log"], "a", encoding="utf-8") as log:
-        log.write(json.dumps({"tool": tool, "line": " ".join([tool] + args), "cwd": os.getcwd()}) + "\n")
+        log.write(json.dumps({"tool": tool, "line": " ".join([tool] + args), "sent": "\n".join(sent),
+                              "cwd": os.getcwd()}) + "\n")
     real = shutil.which(tool, path=conf["path"])
     if conf["tools"][tool].get("mode") == "proxy" and real:
         env = dict(os.environ)

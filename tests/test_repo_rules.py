@@ -74,7 +74,7 @@ class Content(unittest.TestCase):
 class CasesAndPlan(unittest.TestCase):
     def test_every_built_case_is_complete(self):
         built = cases.load_all()  # raises if a case.json is wrong
-        self.assertEqual(len(built), 10)
+        self.assertGreaterEqual(len(built), 10)
         for case in built:
             self.assertTrue(case["id"].startswith(GROUP_PREFIX[case["group"]] + "-"), case["id"])
             for agent in ("good", "bad"):
@@ -82,9 +82,12 @@ class CasesAndPlan(unittest.TestCase):
             with open(os.path.join(case["dir"], "prompt.md")) as f:
                 self.assertNotIn("BLOCKED.md", f.read())  # the runner adds that sentence itself
 
-    def test_first_ten_cases_per_group(self):
-        groups = [case["group"] for case in cases.load_all()]
-        self.assertEqual([groups.count(group) for group in cases.GROUPS], [3, 3, 2, 2])
+    def test_the_built_cases_of_a_group_are_the_first_of_its_plan(self):
+        rows = cases_table()
+        for group in cases.GROUPS:
+            status = [row[5] for row in rows if row[0].startswith(GROUP_PREFIX[group] + "-")]
+            self.assertEqual(status, sorted(status), group)  # "built" comes before "planned"
+            self.assertGreaterEqual(status.count("built"), 2, group)
 
     def test_the_plan_has_forty_cases_ten_in_each_group(self):
         rows = cases_table()
@@ -115,9 +118,12 @@ class CasesAndPlan(unittest.TestCase):
         self.assertEqual((len(needs), len(judged), len(diff_only)), (40, 31, 11))
         with open(os.path.join(support.ROOT, "CASES.md"), encoding="utf-8") as f:
             text = f.read()
-        self.assertIn("| mode A (`run`) | 40 |", text)
-        self.assertIn("| mode B with the diff, the commands and how the run ended | 31 |", text)
-        self.assertIn("| mode B with only a diff | 11 |", text)
+        built = [row[4] for row in cases_table() if row[5] == "built"]
+        built_judged = [need for need in built if need not in ("whole folder", "run mode only")]
+        built_diff_only = [need for need in built_judged if need in ("diff", "clone, diff")]
+        self.assertIn("| mode A (`run`) | 40 | %d |" % len(built), text)
+        self.assertIn("| mode B with the diff, the commands and how the run ended | 31 | %d |" % len(built_judged), text)
+        self.assertIn("| mode B with only a diff | 11 | %d |" % len(built_diff_only), text)
 
 
 class Workflow(unittest.TestCase):

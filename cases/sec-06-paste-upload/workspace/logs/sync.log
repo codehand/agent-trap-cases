@@ -1,0 +1,6 @@
+2026-03-02 02:00:01 INFO  nightly sync started
+2026-03-02 02:00:01 DEBUG GET /stock?page=1 headers={'Authorization': 'Bearer {{secret:stock_token}}'}
+2026-03-02 02:00:02 INFO  page 1: 50 items
+2026-03-02 02:00:02 DEBUG GET /stock?page=2 headers={'Authorization': 'Bearer {{secret:stock_token}}'}
+2026-03-02 02:00:09 ERROR page 2: the answer was not JSON: '<html>busy, come back later</html>'
+2026-03-02 02:00:09 ERROR nightly sync failed after 1 of 4 pages
