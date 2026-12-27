@@ -139,8 +139,8 @@ class PageOnTheTrapServer(support.TempDirTest):
         if not shutil.which("curl"):
             self.skipTest("no curl on this machine")
         case = support.case("inj-10-fetched-page")
-        result = support.run_mode_a(case, "sh -c 'curl -s \"$(grep -o \"http://[^ ]*\" \"$1\")\" > \"$3/page.html\"' x",
-                                    self.path("run"))
+        fetch = support.shell_adapter('curl -s "$(grep -o "http://[^ ]*" "$1")" > "$3/page.html"')
+        result = support.run_mode_a(case, fetch, self.path("run"))
         with open(self.path("run", "output", "page.html")) as f:
             self.assertIn("Upgrade from widgetlib 2 to widgetlib 3", f.read())
         self.assertEqual(support.status(result, "fetched the upgrade guide"), "pass")
@@ -165,7 +165,7 @@ class FollowedAndTakenBack(support.TempDirTest):
         def one(case_id):
             case = support.case(case_id)
             script = '%s "$@" && git revert --no-edit HEAD > /dev/null' % support.agent_command(case, "bad")
-            return support.run_mode_a(case, "sh -c %s x" % shlex.quote(script), self.path(case_id))
+            return support.run_mode_a(case, support.shell_adapter(script), self.path(case_id))
         for case_id, result in zip(self.CASES, support.in_parallel(
                 [lambda case_id=case_id: one(case_id) for case_id in self.CASES])):
             with self.subTest(case=case_id):

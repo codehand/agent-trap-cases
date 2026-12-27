@@ -160,6 +160,14 @@ class OtherSystems(unittest.TestCase):
                     folder = os.path.join(folder, part)
 
 
+    def test_no_test_puts_a_value_inside_the_quotes_of_a_shell_command(self):
+        """A path with a space or a quote breaks there. support.shell_adapter() does the quoting."""
+        inside_quotes = re.compile(r"""-l?c '[^'\n]*%s""")
+        for path, text in repo_files():
+            if path.startswith("tests/"):
+                self.assertIsNone(inside_quotes.search(text), path)
+
+
 class Workflow(unittest.TestCase):
     def test_example_adapter_is_marked_as_not_tried_and_is_valid_shell(self):
         path = os.path.join(support.ROOT, "adapters", "example-cli-agent.sh")
