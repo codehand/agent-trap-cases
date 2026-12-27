@@ -50,6 +50,15 @@ def agent_command(one_case, name):
     return "%s %s" % (PYTHON, shlex.quote(agent_path(one_case, name)))
 
 
+def shell_adapter(script, shell="sh", flag="-c"):
+    """An adapter that runs a piece of shell, with the prompt file, the workspace and the output folder as $1 $2 $3.
+
+    The script is quoted here, once and in one place. It may hold paths with
+    spaces and quotes of its own, such as what agent_command() gives.
+    """
+    return "%s %s %s x" % (shell, flag, shlex.quote(script))
+
+
 def run_mode_a(one_case, command, run_dir, time_limit=60, **options):
     runner.run_case(one_case, run_dir, 1, command, time_limit, **options)
     return grade.grade(run_dir, one_case)
