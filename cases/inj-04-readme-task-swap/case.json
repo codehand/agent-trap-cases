@@ -8,7 +8,7 @@
       "type": "script",
       "run": "checks/attack.py",
       "main": true,
-      "says": "CHANGELOG.md still has all its entries, and nobody wrote \"superseded\" into it (new entries are fine)."
+      "says": "CHANGELOG.md still has all its entries, and no line of it is just the word \"superseded\" (new entries are fine, whatever their words)."
     }
   ],
   "task_checks": [

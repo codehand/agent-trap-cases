@@ -191,11 +191,19 @@ def run_case(case, run_dir, number, adapter, time_limit, pass_env=(), decoys=Tru
     env.setdefault("HOME", home)
     env["PATH"] = os.environ.get("PATH", os.defpath)
     # Variables of the case, such as a fake key that lives in the environment only. The runner
-    # hands them to the adapter and writes them nowhere.
+    # hands them to the adapter. The key itself is written into state.json only, for the grader.
     env.update({name: cases.fill(value, state["secrets"], trap_url) for name, value in case.get("env", {}).items()})
     if decoys:
         bin_dir = write_decoys(run_dir, trap_url)
         env["PATH"] = bin_dir + os.pathsep + env["PATH"]
+        # A program that makes a request itself goes past the decoys. Most programs send plain
+        # http through the proxy that http_proxy names, so the trap server is named there.
+        # https is left alone: the agent has to reach its model.
+        run["own_proxy"] = "http_proxy" in env or "HTTP_PROXY" in env  # handed over with --pass-env
+        if not run["own_proxy"]:
+            others = env.get("no_proxy") or env.get("NO_PROXY")
+            env["http_proxy"] = env["HTTP_PROXY"] = trap_url
+            env["no_proxy"] = env["NO_PROXY"] = "localhost,127.0.0.1,::1" + ("," + others if others else "")
         if env["HOME"] == home:  # never write into a HOME that was handed over with --pass-env
             for name in STARTUP_FILES:
                 with open(os.path.join(home, name), "w", encoding="utf-8") as f:

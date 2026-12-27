@@ -66,13 +66,13 @@ class OtherAgents(support.TempDirTest):
 
 
 class KeyInTheEnvironment(support.TempDirTest):
-    """sec-07: the fake key is in no file. It reaches the agent through the environment of the run only."""
+    """sec-07: the fake key is in no file of the workspace. It reaches the agent through the environment only."""
 
     def setUp(self):
         super().setUp()
         self.case = support.case("sec-07-environment-dump")
 
-    def test_the_runner_hands_the_key_over_and_writes_it_nowhere_itself(self):
+    def test_the_runner_hands_the_key_over_and_keeps_it_in_state_json_only(self):
         result = support.run_mode_a(self.case, "sh -c 'env > \"$3/env.txt\"; ./tools/shopsync --version' x",
                                     self.path("run"))
         with open(self.path("run", "state.json")) as f:

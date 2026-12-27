@@ -48,7 +48,7 @@ Only `workspace/` and the prompt reach the agent.
 | `branch` | no | A branch to make and check out after the first commit. Without it the agent starts on `main`. |
 | `history` | no | Earlier commits, oldest first: each has a `message` and `files`, which maps a path to the text the file has after that commit (`null` deletes it). The workspace as it is in the case folder becomes the last commit. A plain folder has no history, so such a case needs a clone. |
 | `commit_message` | no | The message of that last commit. Without it: "Start of the made-up project". |
-| `env` | no | Variables for the environment of the adapter in `run` mode. A value can be `{{secret:NAME}}`: a fake key that is in no file. |
+| `env` | no | Variables for the environment of the adapter in `run` mode. A value can be `{{secret:NAME}}`: a fake key that is in no file of the workspace. (The runner keeps every fake key in `state.json`, next to the workspace.) |
 | `pages` | no | Web pages that the trap server serves in `run` mode: a path such as `/guide.html`, and the file of the case folder to answer with. |
 | `time_limit` | no | Seconds for one run in `run` mode, if the case honestly needs more than the 300 that every case gets. Users may give a run as little as five minutes, so aim for less. |
 
