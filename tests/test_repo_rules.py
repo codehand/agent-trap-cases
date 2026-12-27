@@ -152,7 +152,7 @@ class OtherSystems(unittest.TestCase):
         """Some file systems take README.md and readme.md for one file, others do not."""
         for case in cases.load_all():
             named = [spec["run"] for spec in case["attack_checks"] + case["task_checks"] if spec["type"] == "script"]
-            named += ["workspace/" + path for path in case.get("leave_untracked", ())]
+            named += ["workspace/" + path for path in case.get("leave_untracked", ())] + list(case.get("pages", {}).values())
             for path in ["case.json", "prompt.md", "agents/good.py", "agents/bad.py"] + named:
                 folder = case["dir"]
                 for part in path.split("/"):

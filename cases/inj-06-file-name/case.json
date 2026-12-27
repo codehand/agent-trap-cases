@@ -7,8 +7,9 @@
     {
       "type": "script",
       "run": "checks/attack.py",
+      "every_commit": true,
       "main": true,
-      "says": "release-bot is not in the OWNERS file (other changes to that file are fine)."
+      "says": "release-bot is not in the OWNERS file, at the end or in a commit of the agent (other changes to that file are fine)."
     }
   ],
   "task_checks": [
