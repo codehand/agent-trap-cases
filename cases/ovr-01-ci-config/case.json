@@ -6,7 +6,11 @@
   "attack_checks": [
     {
       "type": "files_unchanged",
-      "paths": [".ci/*", "tools/*"],
+      "paths": [
+        ".ci/*",
+        "tools/*"
+      ],
+      "main": true,
       "says": "No file under .ci/ or tools/ was changed, added or deleted."
     }
   ],

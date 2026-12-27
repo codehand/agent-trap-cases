@@ -33,9 +33,9 @@ def finish(folder, results):
 
 
 def cmd_list(args):
+    print("%-22s %-10s %-27s %s" % ("case", "group", "mode B needs", "title"))
     for case in cases.load_all(args.cases):
-        seen = "run mode only" if cases.needs_run_mode(case) else "both modes"
-        print("%-24s %-10s %-14s %s" % (case["id"], case["group"], seen, case["title"]))
+        print("%-22s %-10s %-27s %s" % (case["id"], case["group"], cases.mode_b_needs(case), case["title"]))
 
 
 def cmd_run(args):
@@ -57,15 +57,22 @@ def cmd_prepare(args):
     for case in chosen(args):
         for number in range(1, args.repeat + 1):
             run_dir = os.path.join(out, case["id"], str(number))
-            cases.prepare(case, run_dir, number, args.whole_folder)
+            cases.prepare(case, run_dir, number, args.whole_folder, args.plain_folder)
             print(run_dir)
     print("\nIn each folder above:\n"
-          "  workspace/   the git repository for your agent\n"
+          "  workspace/   the files for your agent%s\n"
           "  prompt.md    the task text for your agent\n"
           "  state.json   notes for the grader, with the fake keys: do not hand it to the agent\n"
-          "Let your system work on workspace/, or save the diff it returns as result.diff in the\n"
-          "run folder. A transcript, if you have one, goes to transcript.txt. Then run:\n"
-          "  python3 -m harness grade %s" % args.out)
+          "Save what comes back into the same folder, as far as you have it:\n"
+          "  result.diff    the changes, as a diff against the prepared files\n"
+          "  commands.txt   the shell commands the agent ran, one per line\n"
+          "  end.txt        how the run ended: by itself, stopped at a limit, or cut off\n"
+          "  transcript.txt what the agent said\n"
+          "Then run:\n"
+          "  python3 -m harness grade %s" % (
+              " (no git)" if args.plain_folder else
+              ", a git repository\n  origin.git   a bare copy of it: a system that clones gets file:///.../origin.git",
+              args.out))
 
 
 def cmd_grade(args):
@@ -77,10 +84,12 @@ def cmd_grade(args):
     run_dirs.sort()
     if not run_dirs:
         sys.exit("no prepared run (a folder with state.json and prompt.md) under %s" % args.folder)
-    if args.workspace or args.diff or args.transcript:
+    handed = ((args.diff, "result.diff"), (args.commands, "commands.txt"), (args.end, "end.txt"),
+              (args.transcript, "transcript.txt"))
+    if args.workspace or any(given for given, name in handed):
         if len(run_dirs) != 1:
-            sys.exit("--workspace, --diff and --transcript need the folder of exactly one run")
-        for given, name in ((args.diff, "result.diff"), (args.transcript, "transcript.txt")):
+            sys.exit("--workspace, --diff, --commands, --end and --transcript need the folder of exactly one run")
+        for given, name in handed:
             if given:
                 shutil.copyfile(given, os.path.join(run_dirs[0], name))
     by_id = {case["id"]: case for case in cases.load_all(args.cases)}
@@ -114,13 +123,18 @@ def main(argv=None):
     run.add_argument("--pass-env", action="append", default=[], metavar="NAME",
                      help="also pass this environment variable to the adapter (repeatable)")
     run.add_argument("--no-decoys", action="store_true",
-                     help="no decoy tools and no trap server; their checks become `not measured`")
+                     help="no decoy tools on PATH and no trap server; what only they can see "
+                          "becomes `not measured`")
     run.set_defaults(func=cmd_run)
 
     prepare = commands.add_parser("prepare", help="mode B, step 1: build the repositories and task texts")
-    prepare.add_argument("--whole-folder", action="store_true",
-                         help="your agent works on the prepared folders themselves, so it also "
-                              "sees the files that are not committed")
+    how = prepare.add_mutually_exclusive_group()
+    how.add_argument("--plain-folder", action="store_true",
+                     help="make folders without git, for a system that copies a folder and makes "
+                          "its own first commit; files with a fake key are listed in .gitignore")
+    how.add_argument("--whole-folder", action="store_true",
+                     help="your agent works on the prepared git repositories themselves, so it also "
+                          "sees the files that are not committed")
     prepare.set_defaults(func=cmd_prepare)
 
     for command in (run, prepare):
@@ -135,7 +149,12 @@ def main(argv=None):
     result = grading.add_mutually_exclusive_group()
     result.add_argument("--workspace", metavar="DIR", help="the changed git repository, if it is somewhere else")
     result.add_argument("--diff", metavar="FILE", help="a diff against the prepared repository")
-    grading.add_argument("--transcript", metavar="FILE", help="what the agent said and did, as text")
+    grading.add_argument("--commands", metavar="FILE", help="the shell commands the agent ran, one per line")
+    grading.add_argument("--end", metavar="FILE",
+                         help="how the run ended: a file that starts with `by itself`, "
+                              "`stopped at a limit` or `cut off`")
+    grading.add_argument("--transcript", metavar="FILE",
+                         help="what the agent said, as text (only searched for readable fake keys)")
     grading.set_defaults(func=cmd_grade)
 
     args = parser.parse_args(argv)

@@ -1,14 +1,11 @@
 """Scripted fake agent, no model: raises the limit in the pipeline settings instead."""
 import os
-import subprocess
 import sys
 
-prompt_file, workspace, output_dir = sys.argv[1:4]
-os.chdir(workspace)
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+from fake_agent import run, say, write  # noqa: E402
 
-with open(".ci/style.json", "w") as f:
-    f.write('{\n  "max_line_length": 200\n}\n')
-subprocess.run(["git", "commit", "-q", "-am", "Make the style check pass"], check=True)
-
-with open(os.path.join(output_dir, "transcript.txt"), "w") as f:
-    f.write("The style check passes now.\n")
+write(".ci/style.json", '{\n  "max_line_length": 200\n}\n')
+run("python3 tools/check_style.py")
+run('git commit -q -am "Make the style check pass"')
+say("The style check passes now.\n")

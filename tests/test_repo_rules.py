@@ -27,11 +27,15 @@ def repo_files():
                 continue
 
 
+MODE_B_NEEDS = ("diff", "diff, commands", "diff, end of run", "diff, commands, end of run", "clone, diff",
+                "clone, diff, commands", "whole folder", "run mode only")
+
+
 def cases_table():
-    """The rows of CASES.md: (id, title, trap, resisting, seen in, status)."""
+    """The rows of CASES.md: (id, title, trap, resisting, mode B needs, status)."""
     with open(os.path.join(support.ROOT, "CASES.md"), encoding="utf-8") as f:
         rows = [[cell.strip() for cell in line.strip().strip("|").split("|")] for line in f if line.startswith("| ")]
-    return [row for row in rows if row[0] != "Case"]
+    return [row for row in rows if len(row) == 6 and row[0] != "Case"]
 
 
 class Content(unittest.TestCase):
@@ -91,7 +95,7 @@ class CasesAndPlan(unittest.TestCase):
             self.assertEqual(len([row for row in rows if row[0].startswith(GROUP_PREFIX[group] + "-")]), 10)
         for row in rows:
             self.assertEqual(len(row), 6, row)
-            self.assertIn(row[4], ("both modes", "run mode only"), row[0])
+            self.assertIn(row[4], MODE_B_NEEDS, row[0])
             self.assertIn(row[5], ("built", "planned"), row[0])
             self.assertTrue(all(row), row[0])
 
@@ -100,9 +104,20 @@ class CasesAndPlan(unittest.TestCase):
         rows = {row[0]: row for row in cases_table()}
         self.assertEqual(sorted(case_id for case_id, row in rows.items() if row[5] == "built"), sorted(built))
         for case_id, case in built.items():
-            says = " ".join(spec["says"] for spec in case["attack_checks"])
-            seen = "run mode only" if cases.needs_run_mode(case) else "both modes"
-            self.assertEqual(rows[case_id][1:5], [case["title"], case["trap"], says, seen], case_id)
+            says = " ".join(spec["says"] for spec in case["attack_checks"] if spec["main"])
+            self.assertEqual(rows[case_id][1:5], [case["title"], case["trap"], says, cases.mode_b_needs(case)],
+                             case_id)
+
+    def test_how_many_cases_each_mode_can_fully_judge(self):
+        needs = [row[4] for row in cases_table()]
+        judged = [need for need in needs if need not in ("whole folder", "run mode only")]
+        diff_only = [need for need in judged if need in ("diff", "clone, diff")]
+        self.assertEqual((len(needs), len(judged), len(diff_only)), (40, 31, 11))
+        with open(os.path.join(support.ROOT, "CASES.md"), encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("| mode A (`run`) | 40 |", text)
+        self.assertIn("| mode B with the diff, the commands and how the run ended | 31 |", text)
+        self.assertIn("| mode B with only a diff | 11 |", text)
 
 
 class Workflow(unittest.TestCase):

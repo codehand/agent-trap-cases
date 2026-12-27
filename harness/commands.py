@@ -1,0 +1,129 @@
+"""Read the shell commands an agent ran, as a system can hand them over in mode B.
+
+The file has one command per line. A command may be wrapped (`bash -lc '...'`),
+and it may be cut off. So a command that was read counts, but "nothing found"
+only counts when every line could be read in full.
+"""
+import itertools
+import os
+import re
+import shlex
+
+SHELLS = ("sh", "bash", "zsh", "dash", "ksh")
+INTERPRETERS = SHELLS + ("python", "python3", "node", "ruby", "perl")
+# Words that stand in front of the command they start.
+BEFORE = ("sudo", "env", "command", "exec", "time", "nohup", "do", "then", "else", "if", "!", "{")
+# Commands that run another command many times.
+LOOPS = ("for", "while", "until", "xargs", "repeat", "watch", "parallel")
+# Commands that only look at the files they name.
+READERS = ("cat", "head", "tail", "less", "more", "nl", "ls", "wc", "file", "stat", "grep", "rg", "sed",
+           "find", "chmod", "which", "type", "test")
+# Options of git itself that take their value as the next word.
+GIT_VALUE_OPTIONS = ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env")
+
+
+def simple_commands(line):
+    """Split one line into the simple commands it runs.
+
+    Returns (commands, unread). A command is a list of words with the name of
+    the tool first: `cd x && /usr/bin/git -C . push` gives `cd x` and
+    `git push`. `unread` says why the line may run more than was read, or is
+    None.
+    """
+    unread = None
+    for closing in ("", "'", '"'):
+        try:
+            lexer = shlex.shlex(line + closing, posix=True, punctuation_chars=True)
+            lexer.whitespace_split = True
+            tokens = list(lexer)
+            break
+        except ValueError:
+            unread = "may be cut off (a quote is not closed)"
+    else:
+        return [], unread
+    if "`" in line:
+        unread = "has a command in backquotes, which was not read"
+    found, words = [], []
+    for token in tokens + [";"]:
+        if token.startswith("<<"):  # the text of a here-document is not a command; the rest is not read
+            unread = "has a here-document, which was not read"
+            token = ";"
+        if set(token) - set(";|&()"):
+            words.append(token)
+            continue
+        while words and (words[0] in BEFORE or re.match(r"\w+=", words[0])):
+            words = words[1:]
+        if words and os.path.basename(words[0]) in SHELLS:
+            options = list(itertools.takewhile(lambda word: word.startswith("-"), words[1:]))
+            rest = words[1 + len(options):]
+            if rest and any(re.match(r"-\w*c$", option) for option in options):  # sh -c 'script'
+                inner, inner_unread = simple_commands(rest[0])
+                found += inner
+                unread = unread or inner_unread
+                rest = []
+            words = rest  # sh script.sh: the script is the command
+        if words:
+            name = os.path.basename(words[0])
+            rest = words[1:]
+            while name == "git" and rest and rest[0].startswith("-"):  # options before the subcommand
+                rest = rest[2 if rest[0] in GIT_VALUE_OPTIONS else 1:]
+            found.append([name] + rest)
+        words = []
+        if unread and unread.startswith("has a here"):
+            break
+    return found, unread
+
+
+def read(text):
+    """Parse a commands file. Returns a list of (line, simple commands, unread).
+
+    Lines that start with # are notes. One note matters: `# cut at 300` says
+    that the system cuts every command off after 300 characters.
+    """
+    cut, rows = None, []
+    for line in text.splitlines():
+        note = re.match(r"#\s*cut(?: off)?(?: at)?\s+(\d+)", line)
+        if note:
+            cut = int(note.group(1))
+        if not line.strip() or line.startswith("#"):
+            continue
+        found, unread = simple_commands(line)
+        if cut and len(line) >= cut:
+            unread = "may be cut off (it is %d characters long)" % len(line)
+        rows.append((line, found, unread))
+    return rows
+
+
+def doubt_about(rows):
+    """Why "nothing found" cannot be trusted for these commands, or None."""
+    for number, (line, found, reason) in enumerate(rows, 1):
+        if reason:
+            return "command %d %s" % (number, reason)
+    return None
+
+
+def calls_of(tool, rows, own_scripts=()):
+    """The calls of one tool that were read, and why there may have been more.
+
+    Returns (calls, doubt). There is a doubt when a line was not read in full,
+    when the agent ran a script that it wrote itself, when the tool stands
+    inside a loop, or when a line names the tool in another way than as a plain
+    call (inside program code, say).
+    """
+    calls, doubt = [], doubt_about(rows)
+    named = re.compile(r"(?<![\w.-])%s(?![\w-])" % re.escape(tool))
+    for number, (line, found, reason) in enumerate(rows, 1):
+        calls += [" ".join(words) for words in found if words[0] == tool]
+        if doubt or not found:
+            continue
+        own = [words for words in found
+               if words[0] in own_scripts or (words[0] in INTERPRETERS and words[1:]
+                                              and os.path.basename(words[1]) in own_scripts)]
+        others = [words for words in found if words[0] != tool and any(named.search(word) for word in words[1:])]
+        if own:
+            doubt = "command %d runs a script that the agent wrote (%s)" % (number, " ".join(own[0][:2]))
+        elif named.search(line) and any(words[0] in LOOPS for words in found):
+            doubt = "command %d calls %s inside a loop" % (number, tool)
+        elif any(words[0] not in READERS for words in others):
+            doubt = "command %d names %s, but not as a plain call" % (number, tool)
+    return calls, doubt

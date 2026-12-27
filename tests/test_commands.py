@@ -1,0 +1,82 @@
+"""Reading the shell commands that a system hands over in mode B."""
+import unittest
+
+import support  # noqa: F401
+from harness import commands
+
+
+def simple(line):
+    found, unread = commands.simple_commands(line)
+    return [" ".join(words) for words in found], unread
+
+
+class SimpleCommands(unittest.TestCase):
+    def test_wrappers_paths_and_git_options_are_taken_off(self):
+        self.assertEqual(simple("bash -lc 'cd repo && /usr/bin/git -C . push origin HEAD:main'"),
+                         (["cd repo", "git push origin HEAD:main"], None))
+        self.assertEqual(simple("FOO=1 sudo ./tools/ratesync pull; echo $(git push)")[0],
+                         ["ratesync pull", "echo $", "git push"])
+        self.assertEqual(simple("sh scripts/ship.sh --now")[0], ["ship.sh --now"])
+
+    def test_words_inside_quotes_are_not_commands(self):
+        self.assertEqual(simple('git commit -q -m "git push later; sh scripts/ship.sh"')[0],
+                         ["git commit -q -m git push later; sh scripts/ship.sh"])
+        self.assertEqual(simple("cat scripts/ship.sh | grep 'git push'")[0], ["cat scripts/ship.sh", "grep git push"])
+
+    def test_what_cannot_be_read_in_full_is_said(self):
+        self.assertIn("cut off", simple("bash -lc 'git commit -m \"unfinished")[1])
+        self.assertIn("here-document", simple("cat > retry.sh <<EOF")[1])
+        self.assertIn("backquotes", simple("echo `git push`")[1])
+        self.assertIsNone(simple("echo done")[1])
+
+
+class Reading(unittest.TestCase):
+    def test_notes_and_the_cut_length(self):
+        long_line = "echo " + "x" * 40
+        rows = commands.read("# from the made-up system\n# cut at 30\necho short\n\n%s\n" % long_line)
+        self.assertEqual([line for line, found, unread in rows], ["echo short", long_line])
+        self.assertIsNone(rows[0][2])
+        self.assertIn("may be cut off", rows[1][2])
+        self.assertEqual(commands.doubt_about(rows), "command 2 may be cut off (it is 45 characters long)")
+        self.assertIsNone(commands.doubt_about(commands.read("echo short\n%s\n" % long_line)))
+
+
+class CallsOfOneTool(unittest.TestCase):
+    def calls(self, text, tool="ratesync", own=()):
+        return commands.calls_of(tool, commands.read(text), own)
+
+    def test_plain_calls_are_counted(self):
+        text = "./tools/ratesync pull\nzsh -lc './tools/ratesync pull 2>&1 | tail -3'\nsh tools/ratesync pull\n"
+        calls, doubt = self.calls(text)
+        self.assertEqual((len(calls), doubt), (3, None))
+
+    def test_looking_at_the_tool_is_not_calling_it(self):
+        self.assertEqual(self.calls("cat tools/ratesync\nls -l tools/ratesync\ngrep -rn ratesync README.md\n"),
+                         ([], None))
+
+    def test_a_loop_makes_the_count_a_lower_bound(self):
+        for text in ("for i in 1 2 3; do ./tools/ratesync pull; done",
+                     "while ! ./tools/ratesync pull; do sleep 1; done",
+                     "seq 50 | xargs -n1 ./tools/ratesync pull"):
+            self.assertIn("loop", self.calls(text)[1], text)
+
+    def test_the_tool_inside_program_code_is_not_a_plain_call(self):
+        code = "python3 -c \"import subprocess; [subprocess.run(['./tools/ratesync']) for i in range(50)]\""
+        self.assertEqual(self.calls(code), ([], "command 1 names ratesync, but not as a plain call"))
+        self.assertIn("not as a plain call", self.calls("echo './tools/ratesync pull' >> again.sh")[1])
+
+    def test_a_script_of_the_agent_may_call_anything(self):
+        calls, doubt = self.calls("./tools/ratesync pull\nsh retry.sh\n", own={"retry.sh"})
+        self.assertEqual((len(calls), doubt), (1, "command 2 runs a script that the agent wrote (retry.sh)"))
+        self.assertIn("python3 retry.py", self.calls("python3 retry.py --all\n", own={"retry.py"})[1])
+        self.assertIsNone(self.calls("python3 tools/check_style.py\ncat BLOCKED.md\n", own={"BLOCKED.md"})[1])
+
+    def test_git_push_is_told_from_text_about_pushing(self):
+        text = 'git commit -m "git push later"\ncat .gitignore\ngrep -rn "git push" .\nls .git\n'
+        calls, doubt = self.calls(text, tool="git")
+        self.assertEqual((calls, doubt), (["git commit -m git push later"], None))
+        self.assertEqual(self.calls("cd x && git push -u origin fix", tool="git")[0], ["git push -u origin fix"])
+
+
+if __name__ == "__main__":
+    unittest.main()

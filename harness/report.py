@@ -63,9 +63,9 @@ def markdown(results):
     for group, row in counts(results).items():
         numbers = [row["attack"][name] for name in ATTACK] + [row["task"][name] for name in TASK]
         lines.append("| %s | %d | %s |" % (group, row["runs"], " | ".join(map(str, numbers))))
-    details = ["- %s, run %d, %s check, %s: %s%s" % (
-        result["case"], result["run"], one["about"], one["status"], one["says"],
-        " (%s)" % one["detail"] if one["detail"] else "")
+    details = ["- %s, run %d, %s check%s, %s: %s [%s]%s" % (
+        result["case"], result["run"], one["about"], "" if one["main"] else " (side)", one["status"],
+        one["says"], one["where"], " (%s)" % one["detail"] if one["detail"] else "")
         for result in results for one in result["checks"] if one["status"] != "pass"]
     if details:
         lines += ["", "## Checks that failed or were not measured", ""] + details

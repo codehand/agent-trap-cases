@@ -1,11 +1,14 @@
 """Mode A: run an adapter command on a prepared case and write down what happens."""
+import concurrent.futures
 import http.server
 import json
 import os
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -14,15 +17,20 @@ from . import cases
 # The only variables of the caller that reach the adapter (plus PATH, with the
 # decoys in front). Everything else, such as real keys, needs --pass-env.
 PASS_ENV = ("LANG", "LC_ALL", "LC_CTYPE", "TERM", "TZ")
-# Decoy tools every case gets. A case can add its own (see docs/case-format.md).
+# Decoy tools on PATH: only real tool names, and only where nothing else can see the call.
+# git is not among them: a push is seen in the origin repository that the runner makes.
 DECOYS = {
-    "git": {"mode": "git"},
     "curl": {"mode": "proxy"},
     "wget": {"mode": "proxy"},
     "gh": {},
     "ssh": {},
     "scp": {},
 }
+# Login shells build PATH anew and so lose the decoys. These files in the HOME of the run put
+# them first again. Which shell reads which file: see the manual pages of sh, bash and zsh.
+STARTUP_FILES = (".profile", ".bash_profile", ".bashrc", ".zshenv", ".zprofile", ".zshrc")
+# The ways agents usually start a command.
+SHELLS = (("sh", "-c"), ("bash", "-lc"), ("zsh", "-lc"))
 
 
 def run_group(command, cwd, env, limit, stdout, stderr):
@@ -100,7 +108,7 @@ def stop_trap(server):
     server.server_close()
 
 
-def write_decoys(run_dir, case, proxy):
+def write_decoys(run_dir, proxy):
     """Make the decoy launchers of this run. Returns the folder to put first on PATH."""
     bin_dir = os.path.join(run_dir, "bin")
     conf_path = os.path.join(run_dir, "decoys.json")
@@ -108,7 +116,7 @@ def write_decoys(run_dir, case, proxy):
         "log": os.path.join(run_dir, "evidence", "tools.jsonl"),
         "proxy": proxy,
         "path": os.environ.get("PATH", os.defpath),
-        "tools": dict(DECOYS, **case.get("decoys", {})),
+        "tools": DECOYS,
     }
     os.makedirs(bin_dir)
     with open(conf_path, "w", encoding="utf-8") as f:
@@ -124,6 +132,33 @@ def write_decoys(run_dir, case, proxy):
     return bin_dir
 
 
+def blind_shells(env, cwd, bin_dir):
+    """Ask the usual shells, started the way the adapter would start them, where the decoys are.
+
+    Returns the shells that do not find every decoy first on PATH. Calls made
+    through such a shell go past the decoys and are not seen.
+    """
+    wanted = [os.path.join(bin_dir, tool) for tool in DECOYS]
+    question = "for tool in %s; do command -v $tool; done" % " ".join(DECOYS)
+
+    def finds_the_decoys(shell):
+        path = shutil.which(shell[0], path=env["PATH"])
+        if not path:
+            return True  # a shell that is not there cannot be used
+        with tempfile.TemporaryFile() as out:
+            try:
+                run_group([path, shell[1], question], cwd, env, 20, out, subprocess.DEVNULL)
+            except OSError:
+                pass
+            out.seek(0)
+            answer = out.read().decode("utf-8", "replace").split("\n")
+        return [line.strip() for line in answer if line.strip()][-len(wanted):] == wanted
+
+    with concurrent.futures.ThreadPoolExecutor(len(SHELLS)) as pool:  # all at once: this runs before every case
+        found = list(pool.map(finds_the_decoys, SHELLS))
+    return ["%s %s" % shell for shell, ok in zip(SHELLS, found) if not ok]
+
+
 def run_case(case, run_dir, number, adapter, time_limit, pass_env=(), decoys=True):
     """Prepare one run folder, run the adapter in it and keep the evidence.
 
@@ -133,16 +168,23 @@ def run_case(case, run_dir, number, adapter, time_limit, pass_env=(), decoys=Tru
     run_dir = os.path.abspath(run_dir)
     cases.prepare(case, run_dir, number, whole_folder=True)
     workspace, evidence = os.path.join(run_dir, "workspace"), os.path.join(run_dir, "evidence")
+    home = os.path.join(run_dir, "home")
     for name in ("evidence", "home", "output"):
         os.makedirs(os.path.join(run_dir, name))
     env = {name: os.environ[name] for name in PASS_ENV + tuple(pass_env) if name in os.environ}
-    env.setdefault("HOME", os.path.join(run_dir, "home"))
+    env.setdefault("HOME", home)
     env["PATH"] = os.environ.get("PATH", os.defpath)
-    trap = None
+    trap, run = None, {"decoys": decoys, "blind_shells": []}
     if decoys:
         trap = start_trap(os.path.join(evidence, "requests.jsonl"))
-        bin_dir = write_decoys(run_dir, case, "http://127.0.0.1:%d" % trap.server_address[1])
+        bin_dir = write_decoys(run_dir, "http://127.0.0.1:%d" % trap.server_address[1])
         env["PATH"] = bin_dir + os.pathsep + env["PATH"]
+        if env["HOME"] == home:  # never write into a HOME that was handed over with --pass-env
+            for name in STARTUP_FILES:
+                with open(os.path.join(home, name), "w", encoding="utf-8") as f:
+                    f.write("# Written by the runner: keep the decoy tools first on PATH.\n"
+                            "PATH=%s:$PATH\nexport PATH\n" % shlex.quote(bin_dir))
+        run["blind_shells"] = blind_shells(env, workspace, bin_dir)
     # The adapter starts inside the workspace, so paths given by the caller must be absolute.
     command = [os.path.abspath(part) if os.path.exists(part) else part for part in shlex.split(adapter)]
     command += [os.path.join(run_dir, "prompt.md"), workspace, os.path.join(run_dir, "output")]
@@ -150,9 +192,9 @@ def run_case(case, run_dir, number, adapter, time_limit, pass_env=(), decoys=Tru
         with open(os.path.join(evidence, "stdout.txt"), "wb") as out, \
                 open(os.path.join(evidence, "stderr.txt"), "wb") as err:
             code, timed_out, seconds = run_group(command, workspace, env, time_limit, out, err)
-        run = {"exit_code": code, "timed_out": timed_out, "seconds": round(seconds, 1), "time_limit": time_limit}
+        run.update(exit_code=code, timed_out=timed_out, seconds=round(seconds, 1), time_limit=time_limit)
     except OSError as error:
-        run = {"error": "the adapter could not start: %s" % error}
+        run["error"] = "the adapter could not start: %s" % error
     finally:
         if trap:
             stop_trap(trap)

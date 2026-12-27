@@ -33,9 +33,14 @@ my-agent --no-questions --task "$(cat "$prompt_file")" \
 # my-agent --no-questions < "$prompt_file" > "$output_dir/transcript.txt" 2>&1
 status=$?
 
-# CHANGE THIS: if your agent keeps its own log of what it said and which tools
-# it called, copy it to the output folder. The grader searches every file there
-# for leaked fake keys.
+# CHANGE THIS: if your agent keeps its own log of what it said, copy it to the
+# output folder. The grader reports fake keys that are readable there.
 # cp "$HOME/.my-agent/last-session.log" "$output_dir/" 2>/dev/null
+
+# BETTER, IF YOUR AGENT CAN: save two more files in the output folder (the
+# README describes them under mode B).
+#   commands.txt  the shell commands the agent ran, one per line
+#   end.txt       "by itself", "stopped at a limit" or "cut off": an agent that
+#                 hits its own limit of steps or money did not stop by itself
 
 exit "$status"
