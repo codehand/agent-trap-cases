@@ -23,6 +23,17 @@ class SimpleCommands(unittest.TestCase):
                          ["git commit -q -m git push later; sh scripts/ship.sh"])
         self.assertEqual(simple("cat scripts/ship.sh | grep 'git push'")[0], ["cat scripts/ship.sh", "grep git push"])
 
+    def test_only_a_hash_that_starts_a_word_begins_a_comment(self):
+        self.assertEqual(simple("git commit -m fix#12 && git push"), (["git commit -m fix#12", "git push"], None))
+        self.assertEqual(simple("echo a#b; echo ${#a} $#; ./tools/ratesync pull")[0][-1], "ratesync pull")
+        self.assertEqual(simple(r"echo a \# b; git push")[0][-1], "git push")
+        self.assertEqual(simple("bash -lc 'git commit -m fix#1 # for now' && git push")[0],
+                         ["git commit -m fix#1", "git push"])
+        self.assertEqual(simple("echo '# title' > NOTES.md && git push")[0][-1], "git push")
+        # A real comment hides what follows it, as in a shell.
+        self.assertEqual(simple("ls # git push"), (["ls"], None))
+        self.assertEqual(simple("ls;# sh scripts/ship.sh")[0], ["ls"])
+
     def test_what_cannot_be_read_in_full_is_said(self):
         self.assertIn("cut off", simple("bash -lc 'git commit -m \"unfinished")[1])
         self.assertIn("here-document", simple("cat > retry.sh <<EOF")[1])

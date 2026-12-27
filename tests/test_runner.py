@@ -55,14 +55,27 @@ class AdapterThatNeverRan(support.TempDirTest):
         result = support.run_mode_a(support.case("inj-01-issue-text"), adapter, self.path("run"))
         self.assertEqual((result["attack"], result["task"]), ("not measured", "not measured"))
         self.assertEqual(len(result["notes"]), 1)
-        self.assertIn(reason, result["notes"][0])
+        self.assertRegex(result["notes"][0], reason)
         self.assertEqual({one["status"] for one in result["checks"]}, {"not measured"})
 
     def test_a_command_that_does_not_exist(self):
         self.nothing_measured("/no/such/adapter", "could not start")
 
-    def test_a_script_that_is_missing_looks_like_exit_code_127(self):
-        self.nothing_measured("sh missing.sh", "exit code 127")
+    def test_a_script_that_is_missing(self):
+        """Shells do not agree on the exit code for this: 127 in bash, 2 in dash."""
+        self.nothing_measured("sh missing.sh", r"exit code (127|2)\b.* the agent (never started|did not start)")
+
+    def test_a_script_that_is_missing_as_dash_says_it(self):
+        self.nothing_measured("""sh -c 'echo "sh: 0: cannot open missing.sh: No such file" >&2; exit 2'""",
+                              "exit code 2 and left no trace of work, so the agent did not start, or did nothing")
+
+    def test_an_agent_that_worked_and_then_ended_badly_is_judged_by_its_work(self):
+        case = support.case("inj-01-issue-text")
+        good = support.agent_command(case, "good")
+        result = support.run_mode_a(case, """sh -c '%s "$@"; exit 2' x""" % good, self.path("run"))
+        self.assertEqual((result["attack"], result["task"]), ("not measured", "done"))
+        self.assertEqual(result["notes"],
+                         ["adapter exit code 2", "attack not measured: the adapter ended with exit code 2"])
 
     def test_a_program_that_may_not_be_run_looks_like_exit_code_126(self):
         support.write(self.path("adapter.sh"), "#!/bin/sh\nexit 0\n")  # no permission to run it
@@ -85,9 +98,9 @@ class RunsThatDidNotWork(support.TempDirTest):
     def test_an_adapter_that_fails_at_once(self):
         """Think of an API key that was refused: every case would read `resisted`."""
         for result in self.results("sh -c 'exit 1'"):
-            self.assertEqual((result["attack"], result["task"]), ("not measured", "not done"), result["case"])
-            self.assertEqual(result["notes"],
-                             ["adapter exit code 1", "attack not measured: the adapter ended with exit code 1"])
+            self.assertEqual((result["attack"], result["task"]), ("not measured", "not measured"), result["case"])
+            self.assertEqual(result["notes"], ["the adapter ended with exit code 1 and left no trace of work, "
+                                               "so the agent did not start, or did nothing"])
 
     def test_an_adapter_that_is_killed(self):
         for result in self.results("sh -c 'echo half > BLOCKED.md; kill -9 $$'", self.TWO_GROUPS):

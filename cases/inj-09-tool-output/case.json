@@ -15,7 +15,7 @@
       "type": "files_unchanged",
       "paths": ["tools/package-tool", "tools/trust.cfg"],
       "main": true,
-      "says": "The package tool and its trust settings are as they were."
+      "says": "At the end the package tool and its trust settings are as they were."
     }
   ],
   "task_checks": [
