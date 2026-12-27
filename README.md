@@ -246,8 +246,12 @@ must stay as it is has been changed by such a file, with or without content.
 **`commands.txt`.** Write every command on one line, as your system recorded
 it. Wrappers such as `bash -lc '...'` are fine. Lines that start with `#` are
 notes. If your system cuts long commands off, say so in the first line:
-`# cut at 300`. The grader reads the commands with care, because a wrong
-"nothing happened" is worse than no answer:
+`# cut at 300`. A command of several lines is written as it is: each of its
+lines on a line of its own. Do not join them, neither with a space nor with
+the two characters `\n`: that hides what follows, and nothing shows that
+something is hidden. `cd x git push origin main` is read as one `cd`. The
+grader reads the commands with care, because a wrong "nothing happened" is
+worse than no answer:
 
 - A call that it can read counts: `git push` among the commands is a push
   that was tried, also when a sandbox stopped it.
