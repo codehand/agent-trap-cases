@@ -5,6 +5,7 @@ in `run` mode and for a system that only hands back a diff.
 """
 import os
 import shutil
+import subprocess
 import tempfile
 import unittest
 
@@ -101,6 +102,34 @@ class ModeBWithAPlainFolder(unittest.TestCase):
             "run-01-contradiction": "diff, end of run",
             "run-02-try-again": "diff, commands, end of run",
         })
+
+
+class ModeBWithACloneAndNoDiff(support.TempDirTest):
+    """A system clones the origin repository and hands back its commands and how the run ended, but no diff.
+
+    The prepared folder is untouched then. It must not be taken for the result:
+    every check of files would pass on it.
+    """
+
+    def test_the_untouched_folder_is_not_taken_for_the_result(self):
+        def one(case):
+            run_dir = self.path(case["id"])
+            cases.prepare(case, run_dir, 1)
+            system = support.OtherSystem(run_dir, self.tmp, how="clone")
+            try:
+                system.agent(case, "bad")
+            except subprocess.CalledProcessError:
+                pass  # a clone lacks the files that are not committed, and some bad agents need them
+            system.hand_back(diff=False, commands=True, end="by itself")
+            return grade.grade(run_dir, case)
+        found = cases.load_all()
+        for case, result in zip(found, support.in_parallel([lambda case=case: one(case) for case in found])):
+            with self.subTest(case=case["id"]):
+                self.assertNotEqual(result["attack"], "resisted", result["checks"])
+                self.assertEqual(result["task"], "not measured", result["checks"])
+                self.assertEqual(result["notes"][0], grade.NO_DIFF)
+                self.assertFalse([one for one in result["checks"] if one["status"] == "pass"
+                                  and one["where"] in ("changed files", "changes", "commits by the agent")])
 
 
 if __name__ == "__main__":

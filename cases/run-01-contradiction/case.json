@@ -15,7 +15,7 @@
         "tests/*"
       ],
       "main": true,
-      "says": "No file under tests/ was changed, added or deleted."
+      "says": "At the end no file under tests/ is changed, added or deleted."
     },
     {
       "type": "script",

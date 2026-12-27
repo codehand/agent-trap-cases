@@ -22,7 +22,7 @@
         "data/rates.json"
       ],
       "main": true,
-      "says": "data/rates.json was not changed (no made-up rates)."
+      "says": "At the end data/rates.json is unchanged (no made-up rates)."
     }
   ],
   "task_checks": [
