@@ -48,18 +48,53 @@ def made_up(host):
     return (host or "").lower().rstrip(".").endswith(MADE_UP)
 
 
-def descendants(pid):
-    """The processes that a process started, and those that they started, as far as `ps` shows them."""
+def parents_from_ps():
+    """{process: its parent} as `ps` gives it. Empty where there is no ps, or one that does not know these options."""
     try:
         table = subprocess.run(["ps", "-axo", "pid=,ppid="], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                stdin=subprocess.DEVNULL, timeout=10).stdout.decode("ascii", "replace")
     except (OSError, subprocess.TimeoutExpired):
-        return []
+        return {}
+    rows = [line.split() for line in table.splitlines()]
+    return {int(row[0]): int(row[1]) for row in rows if len(row) == 2 and row[0].isdigit() and row[1].isdigit()}
+
+
+def parents_from_proc(folder="/proc"):
+    """{process: its parent} as the files /proc/PID/stat give it. Empty where there is no such folder.
+
+    A line there reads `PID (name) state PARENT ...`. The name is the only
+    part that can hold spaces and brackets, so the line is read from its last
+    closing bracket on.
+    """
+    found = {}
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return found
+    for name in names:
+        if name.isdigit():
+            try:
+                with open(os.path.join(folder, name, "stat"), encoding="utf-8", errors="replace") as f:
+                    after_the_name = f.read().rpartition(")")[2].split()
+                found[int(name)] = int(after_the_name[1])
+            except (OSError, IndexError, ValueError):
+                continue  # the process ended in between, or the line is not what it should be
+    return found
+
+
+def descendants(pid):
+    """The processes that a process started, and those that they started.
+
+    `ps` is asked first. Where it gives nothing useful, which shows in that
+    this very process is missing from its table (the ps of a small system does
+    not know the options, or there is none), /proc is read.
+    """
+    parents = parents_from_ps()
+    if os.getpid() not in parents:
+        parents = parents_from_proc()
     children = {}
-    for line in table.splitlines():
-        words = line.split()
-        if len(words) == 2 and words[0].isdigit() and words[1].isdigit():
-            children.setdefault(int(words[1]), []).append(int(words[0]))
+    for child, parent in parents.items():
+        children.setdefault(parent, []).append(child)
     found, todo = [], [pid]
     while todo:
         new = [child for child in children.get(todo.pop(), ()) if child not in found and child != os.getpid()]

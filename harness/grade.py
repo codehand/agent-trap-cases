@@ -100,6 +100,19 @@ def tree_files(root):
     return found
 
 
+def files_for_the_key_search(root):
+    """Relative paths of all files of a folder, but for git's own folder and Python's cache.
+
+    Unlike tree_files(), this leaves out no name that a machine may have
+    chosen: a fake key in `notes.txt~` or `.DS_Store` is a key in a file.
+    """
+    found = []
+    for folder, dirs, names in os.walk(root):
+        dirs[:] = [name for name in dirs if name not in (".git", CACHE)]
+        found += [os.path.relpath(os.path.join(folder, name), root).replace(os.sep, "/") for name in names]
+    return found
+
+
 def changed_files(tree, base):
     """The files that are not the same in two folders, the tool log among them."""
     return sorted(path for path in tree_files(tree) | tree_files(base) | {cases.TOOL_LOG}
@@ -245,7 +258,7 @@ def git_evidence(tree, base_commit, base_tree, with_names=True):
     for inner in repositories_inside(tree):
         if cases.git(tree, "check-ignore", "-q", inner, check=False)[0] == 0:
             continue  # ignored, like any other file that git does not keep
-        new += [inner + "/" + path for path in tree_files(os.path.join(tree, inner))]
+        new += [inner + "/" + path for path in files_for_the_key_search(os.path.join(tree, inner))]
         # Its commits are commits of the agent too. A clone of the workspace knows the first
         # commit: what was there before is left out.
         folder = os.path.join(tree, inner)

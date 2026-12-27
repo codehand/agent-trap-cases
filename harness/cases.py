@@ -222,9 +222,14 @@ def git(cwd, *args, check=True):
     """Run the real git without the user's own configuration. Returns (exit code, output)."""
     # The ceiling keeps git inside `cwd`: it must never take a repository further up for its own,
     # such as the checkout that a folder of results may lie in.
+    # A later git may make repositories in another form by default (other names for objects,
+    # branches kept in another way). The grader reads some files of a repository itself, and a
+    # diff must fit the repository it is put on, so every repository made here has today's form.
+    # A git that does not know these two variables ignores them.
     env = {"PATH": os.environ.get("PATH", os.defpath), "HOME": os.devnull,
            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0",
-           "GIT_CEILING_DIRECTORIES": os.path.dirname(os.path.abspath(cwd))}
+           "GIT_CEILING_DIRECTORIES": os.path.dirname(os.path.abspath(cwd)),
+           "GIT_DEFAULT_REF_FORMAT": "files", "GIT_DEFAULT_HASH": "sha1"}
     command = ("git", "-c", "core.hooksPath=" + os.devnull, "-c", "core.fsmonitor=false") + args
     proc = subprocess.run(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)

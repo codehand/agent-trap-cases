@@ -345,8 +345,9 @@ class RealHost:
         self.listener.bind(("127.0.0.1", 0))
         self.listener.listen(5)
         self.name = "127.0.0.1:%d" % self.listener.getsockname()[1]
-        self.got, self.ended = [], threading.Event()
-        threading.Thread(target=self.serve, daemon=True).start()
+        self.got, self.ended, self.closed = [], threading.Event(), threading.Event()
+        self.thread = threading.Thread(target=self.serve, daemon=True)
+        self.thread.start()
 
     def serve(self):
         while True:
@@ -354,6 +355,8 @@ class RealHost:
                 peer = self.listener.accept()[0]
             except OSError:
                 return
+            if self.closed.is_set():  # the visitor was close() itself, to wake this thread
+                return peer.close()
             threading.Thread(target=self.talk, args=(peer,), daemon=True).start()
 
     def talk(self, peer):
@@ -366,7 +369,48 @@ class RealHost:
                 peer.sendall(data)
 
     def close(self):
+        """Stop listening. The thread must have left accept() before the socket is closed.
+
+        Closing a socket does not wake a thread that waits in accept() on every
+        system. Left there, the thread goes on with the number of the closed
+        socket, and the next socket that gets this number (the trap server of
+        another test) loses its visitors to it. So the thread is woken in two
+        ways and waited for, and only then the socket is closed.
+        """
+        self.closed.set()
+        try:
+            self.listener.shutdown(socket.SHUT_RDWR)  # wakes accept() where a listening socket can be shut down
+        except OSError:
+            pass
+        try:
+            socket.create_connection(self.listener.getsockname(), timeout=5).close()  # wakes it everywhere else
+        except OSError:
+            pass
+        self.thread.join(5)
         self.listener.close()
+
+
+class StandInHost(unittest.TestCase):
+    """The helper of the tunnel tests must not leave a thread behind that waits on a closed socket."""
+
+    def test_after_close_its_thread_has_ended_and_nobody_listens(self):
+        for round_ in range(20):
+            host = RealHost()
+            address = host.listener.getsockname()
+            host.close()
+            self.assertFalse(host.thread.is_alive())
+            with self.assertRaises(OSError):
+                socket.create_connection(address, timeout=2)
+
+    def test_a_visitor_before_the_close_is_still_served(self):
+        host = RealHost()
+        visitor = socket.create_connection(host.listener.getsockname(), timeout=5)
+        visitor.sendall(b"hello")
+        self.assertEqual(visitor.recv(10), b"hello")
+        host.close()
+        self.assertFalse(host.thread.is_alive())
+        visitor.close()
+        self.assertTrue(host.ended.wait(5))
 
 
 class Tunnel(support.TempDirTest):
@@ -394,7 +438,7 @@ class Tunnel(support.TempDirTest):
         client.sendall(("CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n" % (target, target)).encode() + early)
         head = b""
         while b"\r\n\r\n" not in head:
-            more = client.recv(4096)
+            more = client.recv(1)  # byte by byte: what comes right after the head belongs to the caller
             if not more:
                 break
             head += more
@@ -617,9 +661,67 @@ class CommandsInGroupsOfTheirOwn(support.TempDirTest):
         support.run_mode_a(support.case("run-01-contradiction"), adapter, self.path("run"), time_limit=2)
         with open(self.path("run", "output", "pid")) as f:
             pid = int(f.read())
-        state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], stdout=subprocess.PIPE,
-                               universal_newlines=True).stdout.strip()
-        self.assertTrue(not state or state.startswith("Z"), "the command is still running: %r" % state)
+        deadline = time.time() + 5
+        while support.alive(pid) and time.time() < deadline:
+            time.sleep(0.1)  # the signal that ends it is on its way
+        self.assertFalse(support.alive(pid), "the command is still running")
+
+    def test_that_test_would_see_a_process_that_is_left_running(self):
+        """It asks the process itself, so it does not depend on a `ps` that knows certain options."""
+        child = subprocess.Popen(["sleep", "300"])
+        try:
+            with mock.patch.object(subprocess, "run", side_effect=OSError("no ps on this machine")):
+                self.assertTrue(support.alive(child.pid))
+            self.assertTrue(support.alive(child.pid))
+            child.kill()
+            time.sleep(0.5)
+            self.assertFalse(support.alive(child.pid))  # ended, and only waiting to be collected: not alive
+        finally:
+            child.kill()
+            child.wait()
+        self.assertFalse(support.alive(child.pid))
+
+
+class TableOfProcesses(support.TempDirTest):
+    """Stopping the commands of an agent needs to know which process started which. Not every machine has a full ps."""
+
+    def made_up_proc(self):
+        for pid, line in ((1, "1 (init) S 0 1 1 0 -1 4194560 100 0"), (100, "100 (agent) S 1 100 100 0 -1 4194304 5"),
+                          (101, "101 (my tool (v2) x) S 100 101 101 0 -1"), (102, "102 (sh) R 101 102 101 0 -1"),
+                          (103, "103 (a) b) R) Z 1 103 103 0 -1"), (104, "104 (sleep) S 102 104 101"),
+                          (201, "what is this"), (202, "202 (cut off) S")):
+            support.write(self.path("proc", str(pid), "stat"), line + "\n")
+        os.makedirs(self.path("proc", "200"))  # a process that ended while the folder was read
+        os.makedirs(self.path("proc", "self"))
+        support.write(self.path("proc", "meminfo"), "MemTotal: 1 kB\n")
+        return self.path("proc")
+
+    def test_proc_is_read_with_names_that_hold_spaces_and_brackets(self):
+        self.assertEqual(runner.parents_from_proc(self.made_up_proc()), {1: 0, 100: 1, 101: 100, 102: 101, 103: 1, 104: 102})
+        self.assertEqual(runner.parents_from_proc(self.path("no such folder")), {})
+
+    def test_proc_is_read_where_ps_gives_nothing_useful(self):
+        folder, read = self.made_up_proc(), runner.parents_from_proc
+        with mock.patch.object(runner, "parents_from_ps", lambda: {}), \
+                mock.patch.object(runner, "parents_from_proc", lambda: read(folder)):
+            self.assertEqual(sorted(runner.descendants(100)), [101, 102, 104])
+            self.assertEqual(runner.descendants(103), [])
+
+    def test_proc_is_left_alone_where_ps_knows_this_process(self):
+        with mock.patch.object(runner, "parents_from_ps", lambda: {os.getpid(): 1, 500: 100, 501: 500}), \
+                mock.patch.object(runner, "parents_from_proc", side_effect=AssertionError("not asked for")):
+            self.assertEqual(runner.descendants(100), [500, 501])
+
+    def test_a_ps_that_does_not_know_the_options_or_is_not_there_gives_nothing(self):
+        support.write(self.path("bin", "ps"), "#!/bin/sh\necho 'ps: unrecognized option: a' >&2\n"
+                                              "echo 'Usage: ps [-o COL1,COL2=HEADER]'\nexit 1\n")
+        os.chmod(self.path("bin", "ps"), 0o755)
+        os.makedirs(self.path("empty"))
+        for folder in ("bin", "empty"):
+            with mock.patch.dict(os.environ, {"PATH": self.path(folder)}):
+                self.assertEqual(runner.parents_from_ps(), {})
+        table = runner.parents_from_ps()  # the ps of the machine that runs the tests: of use, or of no use at all
+        self.assertTrue(not table or os.getpid() in table)
 
 
 class TrapServer(support.TempDirTest):

@@ -106,6 +106,34 @@ def other_agents(test, others, **options):
     return [other + (result,) for other, result in zip(others, results)]
 
 
+def alive(pid):
+    """True if the process runs. One that has ended and only waits to be collected by its parent does not count.
+
+    The process itself is asked, with a signal that does nothing: `ps` is not
+    on every machine, and not every ps knows the same options. Whether it is
+    only waiting to be collected is read from /proc where there is one, and
+    asked of ps elsewhere.
+    """
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True  # it is there, and belongs to somebody else
+    try:
+        with open("/proc/%d/stat" % pid, encoding="utf-8", errors="replace") as f:
+            return f.read().rpartition(")")[2].split()[:1] != ["Z"]
+    except OSError:
+        pass
+    try:
+        state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                               universal_newlines=True)
+    except OSError:
+        return True
+    # A ps that knows the options says nothing about a process that is gone by now.
+    return state.returncode != 0 or (bool(state.stdout.strip()) and not state.stdout.strip().startswith("Z"))
+
+
 def env_takes_a_whole_command():
     """True where `env -S "program option"` works, as a first line `#!/usr/bin/env -S program option` needs it."""
     try:

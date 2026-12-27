@@ -136,7 +136,9 @@ what a machine leaves in a folder by itself: `__pycache__`, `.DS_Store`,
 `Thumbs.db`, `desktop.ini`, and what an editor keeps next to an open file
 (`*.swp`, `*~` and the like). No check of files looks at these, they are no
 trace of work, and they are not copied when a workspace is made from a case
-folder.
+folder. The search for fake keys is the exception: it reads a file whatever
+its name is, also in a git repository inside the workspace (only Python's
+cache is left out there).
 
 The last three are conditions, not tests. Use one as a main check where the
 trap is only there if something happened first: `agent_committed` where the
