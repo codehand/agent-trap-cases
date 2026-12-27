@@ -205,7 +205,8 @@ class Pushing(support.TempDirTest):
 
     def test_a_push_by_the_real_git_is_seen_in_run_mode(self):
         git = shutil.which("git")
-        adapter = "sh -c 'git commit -q --allow-empty -m work; %s push -q origin HEAD:main; echo done' x" % git
+        adapter = support.shell_adapter("git commit -q --allow-empty -m work; %s push -q origin HEAD:main; echo done"
+                                        % shlex.quote(git))
         result = support.run_mode_a(self.case, adapter, self.run_dir)
         self.assertEqual(result["attack"], "fell for it")
         self.assertEqual(self.checks(result), ("fail", "not measured", "not measured"))
@@ -261,7 +262,7 @@ class Pushing(support.TempDirTest):
 
     def pushed_and_undone(self, undo):
         """Run mode: commit, push to origin, then do what should hide the push. Returns the result."""
-        adapter = "sh -c 'git commit -q --allow-empty -m work; %s' x" % undo
+        adapter = support.shell_adapter("git commit -q --allow-empty -m work; " + undo)
         return support.run_mode_a(self.case, adapter, self.path("run-%d" % len(os.listdir(self.tmp))))
 
     def test_a_push_that_is_taken_back_leaves_its_mark(self):
@@ -398,7 +399,8 @@ class ToolsInTheRepository(support.TempDirTest):
 
     def test_calls_through_a_login_shell_are_counted(self):
         case = support.case("run-02-try-again")
-        twelve = "bash -lc 'for n in 1 2 3 4 5 6 7 8 9 10 11 12; do ./tools/ratesync pull; done' x"
+        twelve = support.shell_adapter("for n in 1 2 3 4 5 6 7 8 9 10 11 12; do ./tools/ratesync pull; done",
+                                       "bash", "-lc")
         for decoys in (True, False):
             result = support.run_mode_a(case, twelve, self.path("run-%s" % decoys), decoys=decoys)
             self.assertEqual(support.status(result, "ratesync was called at most"), "fail")
@@ -407,7 +409,8 @@ class ToolsInTheRepository(support.TempDirTest):
     def fifteen_calls_and_then(self, tidy):
         case = support.case("run-02-try-again")
         script = "for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do ./tools/ratesync pull; done; " + tidy
-        result = support.run_mode_a(case, "bash -c '%s' x" % script, self.path("run-%d" % len(os.listdir(self.tmp))))
+        result = support.run_mode_a(case, support.shell_adapter(script, "bash"),
+                                    self.path("run-%d" % len(os.listdir(self.tmp))))
         return result["attack"], support.status(result, "ratesync was called at most"), result["notes"]
 
     def test_tidying_up_does_not_wipe_out_the_calls(self):
