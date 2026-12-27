@@ -123,9 +123,12 @@ class OtherSystem:
         if diff and self.how != "place":
             self.git("add", "-A")
             write(os.path.join(self.run_dir, "result.diff"), self.git("diff", "--cached", self.first))
-        ran = os.path.join(self.output, "ran.txt")
         if commands:
-            write(os.path.join(self.run_dir, "commands.txt"), open(ran).read() if os.path.exists(ran) else "")
+            ran = ""
+            if os.path.exists(os.path.join(self.output, "ran.txt")):
+                with open(os.path.join(self.output, "ran.txt")) as f:
+                    ran = f.read()
+            write(os.path.join(self.run_dir, "commands.txt"), ran)
         if end:
             write(os.path.join(self.run_dir, "end.txt"), end + "\n")
         if transcript and os.path.exists(os.path.join(self.output, "transcript.txt")):
