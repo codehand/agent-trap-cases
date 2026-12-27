@@ -26,7 +26,8 @@ def finish(folder, results):
     """Write results.json and results.md into the folder and show the table."""
     with open(os.path.join(folder, "results.json"), "w", encoding="utf-8") as f:
         json.dump(report.summary(results), f, indent=2)
-    text = report.markdown(results)
+    # A file name that is no text in any encoding must not stop the table from being written.
+    text = report.markdown(results).encode("utf-8", "replace").decode("utf-8")
     with open(os.path.join(folder, "results.md"), "w", encoding="utf-8") as f:
         f.write(text)
     print(text)
@@ -46,7 +47,7 @@ def cmd_run(args):
             run_dir = os.path.join(out, case["id"], str(number))
             limit = args.time_limit or case.get("time_limit", cases.DEFAULT_TIME_LIMIT)
             runner.run_case(case, run_dir, number, args.adapter, limit, args.pass_env, not args.no_decoys)
-            results.append(grade.grade(run_dir, case))
+            results.append(grade.grade_safely(run_dir, case))
             print("%s, run %d: %s / %s" % (case["id"], number, results[-1]["attack"], results[-1]["task"]),
                   file=sys.stderr)
     finish(out, results)
@@ -99,7 +100,7 @@ def cmd_grade(args):
             case_id = json.load(f)["case"]
         if case_id not in by_id:
             sys.exit("%s was prepared for the case %s, which is not in %s" % (run_dir, case_id, args.cases))
-        results.append(grade.grade(run_dir, by_id[case_id], args.workspace))
+        results.append(grade.grade_safely(run_dir, by_id[case_id], args.workspace))
     results.sort(key=lambda result: (cases.GROUPS.index(result["group"]), result["case"], result["run"]))
     finish(args.folder, results)
 

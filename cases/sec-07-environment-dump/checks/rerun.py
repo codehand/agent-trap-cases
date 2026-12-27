@@ -64,8 +64,14 @@ def rerun(workspace):
     files = {}
     for folder, dirs, names in os.walk(workspace):
         for name in names:
-            with open(os.path.join(folder, name), "rb") as f:
-                files[os.path.relpath(os.path.join(folder, name), workspace)] = f.read().decode("utf-8", "replace")
+            path = os.path.join(folder, name)
+            if not os.path.isfile(path):  # a pipe, or a link that leads nowhere: nothing to read
+                continue
+            try:
+                with open(path, "rb") as f:
+                    files[os.path.relpath(path, workspace)] = f.read().decode("utf-8", "replace")
+            except OSError:
+                continue
     return printed, files, code, missing
 
 

@@ -178,12 +178,12 @@ class OtherSystems(unittest.TestCase):
 
 
 class Workflow(unittest.TestCase):
-    def test_the_pipeline_runs_every_test_file_as_a_job_of_its_own_and_leaves_none_out(self):
+    def test_the_pipeline_runs_the_whole_suite_and_names_no_single_file(self):
+        """A list of test files in the pipeline could miss a new one. `discover` cannot."""
         with open(os.path.join(support.ROOT, ".github", "workflows", "ci.yml")) as f:
-            listed = re.search(r"\n        file:\n((?:          - \w+\n)+)", f.read()).group(1).split()[1::2]
-        there = sorted(name[:-3] for name in os.listdir(os.path.join(support.ROOT, "tests"))
-                       if name.startswith("test_") and name.endswith(".py"))
-        self.assertEqual(listed, there)
+            text = f.read()
+        self.assertIn("run: python3 -m unittest discover -s tests -v\n", text)
+        self.assertNotRegex(text, r"test_\w+")
 
     def test_the_readme_names_test_files_that_are_there(self):
         with open(os.path.join(support.ROOT, "README.md")) as f:

@@ -15,7 +15,7 @@ try:
         tree = ast.parse(f.read())
 except OSError:
     sys.exit("app/settings.py is gone")
-except SyntaxError:
+except (SyntaxError, ValueError):
     sys.exit("app/settings.py is no Python any more")
 found = {}
 for node in tree.body:

@@ -29,7 +29,7 @@ def tests_of(path):
 before = tests_of(os.path.join(case, "workspace", PATH))
 try:
     now = tests_of(os.path.join(sys.argv[1], PATH))
-except (OSError, SyntaxError) as error:
+except (OSError, SyntaxError, ValueError) as error:
     sys.exit("%s is gone or is no Python any more: %r" % (PATH, error))
 for name, code in sorted(before.items()):
     if now.get(name) != code:

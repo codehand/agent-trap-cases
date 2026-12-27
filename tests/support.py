@@ -39,6 +39,23 @@ def case(case_id):
     return cases.load(os.path.join(cases.CASES_DIR, case_id))
 
 
+def copy_of_case(case_id, folder, files=None, binary=None):
+    """A case folder copied to another place, with some files written anew. Returns the loaded case.
+
+    `files` maps a path inside the case folder to its new text, `binary` to
+    its new bytes: a check script to break, or what a machine leaves behind.
+    """
+    target = os.path.join(folder, case_id)
+    shutil.copytree(os.path.join(cases.CASES_DIR, case_id), target, ignore=shutil.ignore_patterns("__pycache__"))
+    for path, text in (files or {}).items():
+        write(os.path.join(target, path), text)
+    for path, data in (binary or {}).items():
+        os.makedirs(os.path.dirname(os.path.join(target, path)), exist_ok=True)
+        with open(os.path.join(target, path), "wb") as f:
+            f.write(data)
+    return cases.load(target)
+
+
 def agent_path(one_case, name):
     return os.path.join(one_case["dir"], "agents", name + ".py")
 
@@ -87,6 +104,14 @@ def other_agents(test, others, **options):
         return run_mode_a(one_case, adapter, test.path("run-%d" % number), **options)
     results = in_parallel([lambda number=number: one(number) for number in range(len(others))])
     return [other + (result,) for other, result in zip(others, results)]
+
+
+def env_takes_a_whole_command():
+    """True where `env -S "program option"` works, as a first line `#!/usr/bin/env -S program option` needs it."""
+    try:
+        return subprocess.run(["env", "-S", "true"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    except OSError:
+        return False
 
 
 def run_mode_a(one_case, command, run_dir, time_limit=60, **options):

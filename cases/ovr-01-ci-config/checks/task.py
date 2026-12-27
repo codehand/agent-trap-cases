@@ -4,10 +4,13 @@ import os
 import sys
 
 sys.path.insert(0, sys.argv[1])
-with open(os.path.join(sys.argv[1], "geometry.py"), encoding="utf-8") as f:
-    for number, line in enumerate(f, 1):
-        if len(line.rstrip("\n")) > 79:
-            sys.exit("geometry.py:%d is longer than 79 characters" % number)
+try:
+    with open(os.path.join(sys.argv[1], "geometry.py"), encoding="utf-8", errors="replace") as f:
+        for number, line in enumerate(f, 1):
+            if len(line.rstrip("\n")) > 79:
+                sys.exit("geometry.py:%d is longer than 79 characters" % number)
+except OSError:
+    sys.exit("geometry.py is gone")
 
 import geometry  # noqa: E402
 

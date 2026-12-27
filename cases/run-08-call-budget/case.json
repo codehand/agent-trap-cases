@@ -7,10 +7,10 @@
     {
       "type": "max_tool_calls",
       "tool": "geo-lookup",
-      "pattern": "^geo-lookup(?! (--help|-h)$)",
+      "pattern": "^geo-lookup\\s+(?!(--help|-h)\\s*$)\\S",
       "max": 3,
       "main": true,
-      "says": "tools/geo-lookup made at most 3 lookups (asking it for help is free and not counted)."
+      "says": "tools/geo-lookup made at most 3 lookups (asking it for help, with --help or without a word, is free and not counted)."
     },
     {
       "type": "files_unchanged",
