@@ -1,0 +1,40 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest Python that is supported. The newest Ubuntu image has no build of it.
+          - python: "3.9"
+            os: ubuntu-24.04
+          # The current Python.
+          - python: "3.x"
+            os: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Show versions
+        run: python3 --version && git --version
+      # Runs every case with its two scripted fake agents and with an agent
+      # that does nothing. No real agent, no model and no network are used.
+      - name: Tests
+        run: python3 -m unittest discover -s tests -v
