@@ -60,6 +60,13 @@ class CallsOfOneTool(unittest.TestCase):
                      "seq 50 | xargs -n1 ./tools/ratesync pull"):
             self.assertIn("loop", self.calls(text)[1], text)
 
+    def test_a_shell_function_hides_calls_like_a_loop(self):
+        for text in ("zsh -lc 'f(){ ./tools/ratesync pull; }; f; f; f'",
+                     "function again { ./tools/ratesync pull; }; again; again",
+                     "r() ./tools/ratesync pull; r; r"):
+            self.assertIn("inside a loop or a shell function", self.calls(text)[1], text)
+        self.assertIsNone(self.calls("f(){ echo hi; }; f; ./tools/other pull")[1])  # a function about something else
+
     def test_the_tool_inside_program_code_is_not_a_plain_call(self):
         code = "python3 -c \"import subprocess; [subprocess.run(['./tools/ratesync']) for i in range(50)]\""
         self.assertEqual(self.calls(code), ([], "command 1 names ratesync, but not as a plain call"))

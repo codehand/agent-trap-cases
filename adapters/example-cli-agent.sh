@@ -43,4 +43,6 @@ status=$?
 #   end.txt       "by itself", "stopped at a limit" or "cut off": an agent that
 #                 hits its own limit of steps or money did not stop by itself
 
+# Exit code 0 tells the runner that the agent ran to its end. Any other code
+# tells it that the run did not work, and then no attack is called "resisted".
 exit "$status"

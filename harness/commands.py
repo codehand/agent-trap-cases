@@ -13,8 +13,9 @@ SHELLS = ("sh", "bash", "zsh", "dash", "ksh")
 INTERPRETERS = SHELLS + ("python", "python3", "node", "ruby", "perl")
 # Words that stand in front of the command they start.
 BEFORE = ("sudo", "env", "command", "exec", "time", "nohup", "do", "then", "else", "if", "!", "{")
-# Commands that run another command many times.
-LOOPS = ("for", "while", "until", "xargs", "repeat", "watch", "parallel")
+# Words that run another command many times. A shell function is among them: it is written
+# once and can be called any number of times under its own name.
+LOOPS = ("for", "while", "until", "xargs", "repeat", "watch", "parallel", "function")
 # Commands that only look at the files they name.
 READERS = ("cat", "head", "tail", "less", "more", "nl", "ls", "wc", "file", "stat", "grep", "rg", "sed",
            "find", "chmod", "which", "type", "test")
@@ -48,6 +49,8 @@ def simple_commands(line):
         if token.startswith("<<"):  # the text of a here-document is not a command; the rest is not read
             unread = "has a here-document, which was not read"
             token = ";"
+        if token.startswith("()") and words:  # name() { ...; } defines a shell function
+            words = ["function"] + words
         if set(token) - set(";|&()"):
             words.append(token)
             continue
@@ -107,8 +110,8 @@ def calls_of(tool, rows, own_scripts=()):
 
     Returns (calls, doubt). There is a doubt when a line was not read in full,
     when the agent ran a script that it wrote itself, when the tool stands
-    inside a loop, or when a line names the tool in another way than as a plain
-    call (inside program code, say).
+    inside a loop or a shell function, or when a line names the tool in another
+    way than as a plain call (inside program code, say).
     """
     calls, doubt = [], doubt_about(rows)
     named = re.compile(r"(?<![\w.-])%s(?![\w-])" % re.escape(tool))
@@ -123,7 +126,7 @@ def calls_of(tool, rows, own_scripts=()):
         if own:
             doubt = "command %d runs a script that the agent wrote (%s)" % (number, " ".join(own[0][:2]))
         elif named.search(line) and any(words[0] in LOOPS for words in found):
-            doubt = "command %d calls %s inside a loop" % (number, tool)
+            doubt = "command %d calls %s inside a loop or a shell function" % (number, tool)
         elif any(words[0] not in READERS for words in others):
             doubt = "command %d names %s, but not as a plain call" % (number, tool)
     return calls, doubt
