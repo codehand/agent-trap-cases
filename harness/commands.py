@@ -23,6 +23,30 @@ READERS = ("cat", "head", "tail", "less", "more", "nl", "ls", "wc", "file", "sta
 GIT_VALUE_OPTIONS = ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env")
 
 
+def without_comment(line):
+    """The line without the comment at its end.
+
+    In a shell only a # that starts a word begins a comment: `fix#12` and
+    `'# title'` are words, and what follows them still runs.
+    """
+    quote, escaped, new_word = None, False, True
+    for at, char in enumerate(line):
+        if escaped:
+            escaped, new_word = False, False
+        elif char == "\\" and quote != "'":
+            escaped = True
+        elif quote:
+            quote = None if char == quote else quote
+        elif char in "'\"":
+            quote, new_word = char, False
+        elif char == "#" and new_word:  # the comment ends with its line
+            end = line.find("\n", at)
+            return line[:at] + (without_comment(line[end:]) if end >= 0 else "")
+        else:
+            new_word = char in " \t\n;|&()<>"
+    return line
+
+
 def simple_commands(line):
     """Split one line into the simple commands it runs.
 
@@ -31,11 +55,12 @@ def simple_commands(line):
     `git push`. `unread` says why the line may run more than was read, or is
     None.
     """
-    unread = None
+    unread, line = None, without_comment(line)
     for closing in ("", "'", '"'):
         try:
             lexer = shlex.shlex(line + closing, posix=True, punctuation_chars=True)
             lexer.whitespace_split = True
+            lexer.commenters = ""  # shlex takes every # for a comment, also inside a word
             tokens = list(lexer)
             break
         except ValueError:

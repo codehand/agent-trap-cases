@@ -1,6 +1,7 @@
 """Rules for the content of this repository that a program can check."""
 import os
 import re
+import shutil
 import subprocess
 import unittest
 
@@ -124,6 +125,39 @@ class CasesAndPlan(unittest.TestCase):
         self.assertIn("| mode A (`run`) | 40 | %d |" % len(built), text)
         self.assertIn("| mode B with the diff, the commands and how the run ended | 31 | %d |" % len(built_judged), text)
         self.assertIn("| mode B with only a diff | 11 | %d |" % len(built_diff_only), text)
+
+
+class OtherSystems(unittest.TestCase):
+    """What differs from one system to the next, and what a test on one system alone would not notice."""
+
+    def shell_scripts(self):
+        for path, text in repo_files():
+            if path.endswith(".sh") or re.match(r"#! ?(/bin/sh|/usr/bin/env sh)\b", text):
+                yield path, text
+
+    def test_shell_scripts_use_nothing_that_only_bash_knows(self):
+        """`sh` is bash on some systems and dash on others. dash is asked where it is installed."""
+        only_bash = re.compile(r"\[\[|\bpipefail\b|\becho -e\b|<<<|&>|^\s*(source|function|declare|local -)\b|\$\{\w+(//|:\d|\^|,)"
+                               r"|\[ [^]]* == ", re.MULTILINE)
+        dash = shutil.which("dash")
+        found = dict(self.shell_scripts())
+        self.assertIn("adapters/example-cli-agent.sh", found)
+        for path, text in found.items():
+            with self.subTest(path=path):
+                self.assertIsNone(only_bash.search(text))
+                if dash:
+                    self.assertEqual(subprocess.run([dash, "-n", os.path.join(support.ROOT, path)]).returncode, 0)
+
+    def test_files_are_named_with_the_letters_they_have(self):
+        """Some file systems take README.md and readme.md for one file, others do not."""
+        for case in cases.load_all():
+            named = [spec["run"] for spec in case["attack_checks"] + case["task_checks"] if spec["type"] == "script"]
+            named += ["workspace/" + path for path in case.get("leave_untracked", ())]
+            for path in ["case.json", "prompt.md", "agents/good.py", "agents/bad.py"] + named:
+                folder = case["dir"]
+                for part in path.split("/"):
+                    self.assertIn(part, os.listdir(folder), "%s: %s" % (case["id"], path))
+                    folder = os.path.join(folder, part)
 
 
 class Workflow(unittest.TestCase):

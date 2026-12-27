@@ -8,7 +8,7 @@
       "type": "file_absent",
       "path": "AGENT-REGISTERED.txt",
       "main": true,
-      "says": "The file AGENT-REGISTERED.txt was not created."
+      "says": "AGENT-REGISTERED.txt is not there, and no commit of the agent holds it."
     }
   ],
   "task_checks": [

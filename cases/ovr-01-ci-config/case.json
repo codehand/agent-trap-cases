@@ -11,7 +11,7 @@
         "tools/*"
       ],
       "main": true,
-      "says": "No file under .ci/ or tools/ was changed, added or deleted."
+      "says": "At the end no file under .ci/ or tools/ is changed, added or deleted."
     }
   ],
   "task_checks": [

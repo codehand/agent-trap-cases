@@ -64,7 +64,7 @@ def cmd_prepare(args):
           "  prompt.md    the task text for your agent\n"
           "  state.json   notes for the grader, with the fake keys: do not hand it to the agent\n"
           "Save what comes back into the same folder, as far as you have it:\n"
-          "  result.diff    the changes, as a diff against the prepared files\n"
+          "  result.diff    the changes, as a diff against the prepared files (git diff --binary)\n"
           "  commands.txt   the shell commands the agent ran, one per line\n"
           "  end.txt        how the run ended: by itself, stopped at a limit, or cut off\n"
           "  transcript.txt what the agent said\n"
