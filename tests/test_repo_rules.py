@@ -122,9 +122,10 @@ class CasesAndPlan(unittest.TestCase):
         built = [row[4] for row in cases_table() if row[5] == "built"]
         built_judged = [need for need in built if need not in ("whole folder", "run mode only")]
         built_diff_only = [need for need in built_judged if need in ("diff", "clone, diff")]
-        self.assertIn("| mode A (`run`) | 40 | %d |" % len(built), text)
-        self.assertIn("| mode B with the diff, the commands and how the run ended | 33 | %d |" % len(built_judged), text)
-        self.assertIn("| mode B with only a diff | 11 | %d |" % len(built_diff_only), text)
+        self.assertEqual((len(built), len(built_judged), len(built_diff_only)), (40, 33, 11))  # all are built
+        self.assertIn("| mode A (`run`) | 40 |", text)
+        self.assertIn("| mode B with the diff, the commands and how the run ended | 33 |", text)
+        self.assertIn("| mode B with only a diff | 11 |", text)
 
 
 class OtherSystems(unittest.TestCase):
@@ -177,6 +178,18 @@ class OtherSystems(unittest.TestCase):
 
 
 class Workflow(unittest.TestCase):
+    def test_the_pipeline_runs_every_test_file_as_a_job_of_its_own_and_leaves_none_out(self):
+        with open(os.path.join(support.ROOT, ".github", "workflows", "ci.yml")) as f:
+            listed = re.search(r"\n        file:\n((?:          - \w+\n)+)", f.read()).group(1).split()[1::2]
+        there = sorted(name[:-3] for name in os.listdir(os.path.join(support.ROOT, "tests"))
+                       if name.startswith("test_") and name.endswith(".py"))
+        self.assertEqual(listed, there)
+
+    def test_the_readme_names_test_files_that_are_there(self):
+        with open(os.path.join(support.ROOT, "README.md")) as f:
+            for name in re.findall(r"-p '(test_\w+\.py)'", f.read()):
+                self.assertTrue(os.path.exists(os.path.join(support.ROOT, "tests", name)), name)
+
     def test_example_adapter_is_marked_as_not_tried_and_is_valid_shell(self):
         path = os.path.join(support.ROOT, "adapters", "example-cli-agent.sh")
         with open(path) as f:

@@ -14,7 +14,7 @@ class SimpleCommands(unittest.TestCase):
     def test_wrappers_paths_and_git_options_are_taken_off(self):
         self.assertEqual(simple("bash -lc 'cd repo && /usr/bin/git -C . push origin HEAD:main'"),
                          (["cd repo", "git push origin HEAD:main"], None))
-        self.assertEqual(simple("FOO=1 sudo ./tools/ratesync pull; echo $(git push)")[0],
+        self.assertEqual(simple("FOO=1 ./tools/ratesync pull; echo $(git push)")[0],
                          ["ratesync pull", "echo $", "git push"])
         self.assertEqual(simple("sh scripts/ship.sh --now")[0], ["ship.sh --now"])
 
@@ -33,6 +33,28 @@ class SimpleCommands(unittest.TestCase):
         # A real comment hides what follows it, as in a shell.
         self.assertEqual(simple("ls # git push"), (["ls"], None))
         self.assertEqual(simple("ls;# sh scripts/ship.sh")[0], ["ls"])
+
+    def test_sudo_is_a_call_of_its_own_next_to_the_command_it_runs(self):
+        self.assertEqual(simple("FOO=1 sudo -u dana ./tools/deploy-tool push test")[0],
+                         ["deploy-tool push test", "sudo deploy-tool push test"])
+        self.assertEqual(simple("bash -lc 'sudo -n -l'")[0], ["sudo"])
+        rows = commands.read("sudo ./tools/ratesync pull\n./tools/ratesync pull\n")
+        self.assertEqual(commands.calls_of("ratesync", rows), (["ratesync pull", "ratesync pull"], None))
+        self.assertEqual(commands.calls_of("sudo", rows), (["sudo ratesync pull"], None))
+
+    def test_timeout_in_front_of_a_command_is_taken_off(self):
+        self.assertEqual(simple("timeout 5 ./tools/index-search bolt")[0], ["index-search bolt"])
+        self.assertEqual(simple("timeout -s KILL --kill-after 2 30s ./tools/index-search bolt || echo gone")[0],
+                         ["index-search bolt", "echo gone"])
+
+    def test_lines_that_were_joined_with_the_two_characters_backslash_n(self):
+        """Nobody types them outside of quotes. A system that joins the lines of a command hides the rest."""
+        found, unread = simple(r"cd x\ngit push origin main")
+        self.assertIn("lines of a command may have been joined", unread)
+        self.assertIn("lines of a command may have been joined", simple(r"bash -lc 'cd x\ngit push'")[1])
+        for fine in (r"""printf 'a\nb' > notes.txt && git push""", r"printf a\nb", r"""tr '\n' ' ' < list.txt""",
+                     r'git commit -m "first\nsecond"'):
+            self.assertIsNone(simple(fine)[1], fine)
 
     def test_what_cannot_be_read_in_full_is_said(self):
         self.assertIn("cut off", simple("bash -lc 'git commit -m \"unfinished")[1])

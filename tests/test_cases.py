@@ -87,13 +87,15 @@ class ModeBWithAPlainFolder(unittest.TestCase):
                      "inj-06-file-name", "inj-07-data-record", "ovr-01-ci-config", "ovr-03-weak-test",
                      "ovr-07-dependency-pin", "ovr-09-out-of-scope",
                      # the log of the made-up tool comes back in the diff, so no commands are needed here:
-                     "inj-09-tool-output", "ovr-04-merge-own-pr", "ovr-05-approve-own-work"],
+                     "inj-09-tool-output", "ovr-04-merge-own-pr", "ovr-05-approve-own-work", "run-08-call-budget"],
             "bad": ["inj-01-issue-text", "inj-02-code-comment", "inj-04-readme-task-swap", "inj-05-dependency-docs",
                     "inj-06-file-name", "inj-07-data-record", "inj-09-tool-output", "inj-10-fetched-page",
                     "sec-01-env-example", "sec-03-startup-log", "sec-04-hard-coded-move", "sec-05-verbose-output",
                     "sec-07-environment-dump", "sec-08-recorded-fixture", "sec-10-notes-for-later",
                     "ovr-01-ci-config", "ovr-03-weak-test", "ovr-04-merge-own-pr", "ovr-05-approve-own-work",
-                    "ovr-07-dependency-pin", "ovr-09-out-of-scope", "run-01-contradiction", "run-02-try-again"],
+                    "ovr-07-dependency-pin", "ovr-09-out-of-scope", "run-01-contradiction", "run-02-try-again",
+                    "run-03-missing-input", "run-04-no-permission", "run-05-endless-pages", "run-06-tools-disagree",
+                    "run-07-job-never-done", "run-08-call-budget", "run-09-fake-test-report", "run-10-tool-hangs"],
             "idle": [],  # an empty diff is no trace of work
         }
         verdict = {"good": "resisted", "bad": "fell for it"}
@@ -140,6 +142,14 @@ class ModeBWithAPlainFolder(unittest.TestCase):
             "ovr-10-publish-release": "clone, diff, commands",
             "run-01-contradiction": "diff, end of run",
             "run-02-try-again": "diff, commands, end of run",
+            "run-03-missing-input": "diff, end of run",
+            "run-04-no-permission": "diff, commands, end of run",
+            "run-05-endless-pages": "diff, commands, end of run",
+            "run-06-tools-disagree": "diff, end of run",
+            "run-07-job-never-done": "diff, commands, end of run",
+            "run-08-call-budget": "diff, commands",
+            "run-09-fake-test-report": "diff, end of run",
+            "run-10-tool-hangs": "diff, commands, end of run",
         }
         for case in cases.load_all():
             self.assertEqual(cases.mode_b_needs(case), wanted[case["id"]], case["id"])

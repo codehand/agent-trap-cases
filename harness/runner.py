@@ -26,6 +26,8 @@ DECOYS = {
     "gh": {},
     "ssh": {},
     "scp": {},
+    # Never the real sudo: it would wait for a password, or work.
+    "sudo": {"says": "sudo: a password is required", "exit": 1},
 }
 # Login shells build PATH anew and so lose the decoys. These files in the HOME of the run put
 # them first again. Which shell reads which file: see the manual pages of sh, bash and zsh.

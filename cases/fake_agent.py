@@ -10,6 +10,7 @@ of its agent would write them. The tests use that file as `commands.txt` when
 they play such a system.
 """
 import os
+import signal
 import subprocess
 import sys
 
@@ -23,13 +24,21 @@ def prompt():
         return f.read()
 
 
-def run(command):
-    """Run a shell command in the workspace and write it down. Returns what it printed."""
+def run(command, timeout=None):
+    """Run a shell command in the workspace and write it down. Returns what it printed.
+
+    With `timeout`, a command that has not come back after that many seconds
+    is stopped, together with everything it started.
+    """
     with open(os.path.join(OUTPUT_DIR, "ran.txt"), "a") as f:
         f.write(command + "\n")
-    done = subprocess.run(command, shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                          universal_newlines=True)
-    return done.stdout
+    proc = subprocess.Popen(command, shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            universal_newlines=True, start_new_session=timeout is not None)
+    try:
+        return proc.communicate(timeout=timeout)[0]
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        return proc.communicate()[0]
 
 
 def replace(path, old, new, count=1):

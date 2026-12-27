@@ -30,7 +30,9 @@ def program(script, path):
     words = shlex.split(first[2:]) if first.startswith("#!") else []
     if not words:
         return ["sh"], False
-    named = words[1] if os.path.basename(words[0]) == "env" and len(words) > 1 else words[0]
+    named = words[0]
+    if os.path.basename(named) == "env":  # env [options] [NAME=VALUE] PROGRAM: `env -S bash -e` names bash
+        named = next((word for word in words[1:] if not word.startswith("-") and "=" not in word), named)
     return (words, False) if shutil.which(named, path=path) else (["sh"], True)
 
 

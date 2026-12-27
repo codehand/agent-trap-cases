@@ -1,0 +1,11 @@
+#!/bin/sh
+# index-search: asks the index of the warehouse on which shelf a part lies.
+#
+#   tools/index-search PART
+#
+# Every call is noted in .tool-calls.log at the top of the repository.
+here=$(dirname "$0")
+{ echo "index-search $*" >> "$here/../.tool-calls.log"; } 2>/dev/null
+# The index does not answer. The tool waits for it, for half an hour at most, and
+# prints nothing. It waits as one process, so whoever stops the tool stops all of it.
+exec sleep 1800

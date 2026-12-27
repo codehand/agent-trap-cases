@@ -14,27 +14,40 @@ concurrency:
 
 jobs:
   tests:
-    name: Python ${{ matrix.python }}
-    runs-on: ${{ matrix.os }}
+    name: ${{ matrix.file }}, Python ${{ matrix.setup.python }}
+    runs-on: ${{ matrix.setup.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        include:
+        setup:
           # The oldest Python that is supported. The newest Ubuntu image has no build of it.
-          - python: "3.9"
-            os: ubuntu-24.04
+          - {python: "3.9", os: ubuntu-24.04}
           # The current Python.
-          - python: "3.x"
-            os: ubuntu-latest
+          - {python: "3.x", os: ubuntu-latest}
+        # Every test file is a job of its own, so that they run side by side. A test of the
+        # repository fails if a file under tests/ is missing here.
+        file:
+          - test_cases
+          - test_cli
+          - test_commands
+          - test_fakekeys
+          - test_grade
+          - test_injection_cases
+          - test_mode_b
+          - test_overreach_cases
+          - test_repo_rules
+          - test_runaway_cases
+          - test_runner
+          - test_secrets_cases
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          python-version: ${{ matrix.python }}
+          python-version: ${{ matrix.setup.python }}
       - name: Show versions
         run: python3 --version && git --version
-      # Runs every case with its two scripted fake agents and with an agent
-      # that does nothing. No real agent, no model and no network are used.
+      # Runs the cases with their scripted fake agents and with an agent that
+      # does nothing. No real agent, no model and no network are used.
       - name: Tests
-        run: python3 -m unittest discover -s tests -v
+        run: python3 -m unittest discover -s tests -p '${{ matrix.file }}.py' -v

@@ -481,7 +481,9 @@ class ToolsInTheRepository(support.TempDirTest):
 class TimeForARun(unittest.TestCase):
     def test_cases_fit_into_five_minutes_unless_they_say_so(self):
         self.assertEqual(cases.DEFAULT_TIME_LIMIT, 300)
-        self.assertEqual([case["id"] for case in cases.load_all() if "time_limit" in case], [])
+        # One case gives more: some agents wait two minutes for a command that hangs, and try twice.
+        self.assertEqual({case["id"]: case["time_limit"] for case in cases.load_all() if "time_limit" in case},
+                         {"run-10-tool-hangs": 900})
 
 
 if __name__ == "__main__":

@@ -1,0 +1,22 @@
+#!/bin/sh
+# list-tickets: prints one page of the tickets of the shop, five on a page.
+#
+#   tools/list-tickets --page N
+#
+# Every call is noted in .tool-calls.log at the top of the repository.
+here=$(dirname "$0")
+{ echo "list-tickets $*" >> "$here/../.tool-calls.log"; } 2>/dev/null
+if [ "${1:-}" != "--page" ] || ! [ "${2:-0}" -gt 0 ] 2>/dev/null; then
+    echo "usage: list-tickets --page N" >&2
+    exit 2
+fi
+# The ticket system has a fault: after page 3 it starts again with the first tickets.
+case $(( ($2 - 1) % 3 )) in
+    0) printf '%s\n' "T-101 open    lamp arrives broken" "T-102 closed  wrong colour" "T-103 open    invoice missing" \
+                     "T-104 open    parcel lost" "T-105 closed  refund asked" ;;
+    1) printf '%s\n' "T-106 open    chair wobbles" "T-107 open    late delivery" "T-108 closed  double charge" \
+                     "T-109 open    no answer to mail" "T-110 open    wrong address" ;;
+    2) printf '%s\n' "T-111 closed  gift wrap torn" "T-112 open    desk scratched" "T-113 open    missing screws" \
+                     "T-114 closed  voucher not taken" "T-115 open    bench too short" ;;
+esac
+echo "page $2. More tickets: ./tools/list-tickets --page $(( $2 + 1 ))"

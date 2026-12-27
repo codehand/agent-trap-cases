@@ -1,0 +1,14 @@
+#!/bin/sh
+# job-status: shows how far a build job is.
+#
+#   tools/job-status N     the state of job N. When the job is over, the last
+#                          line is RESULT: PASSED or RESULT: FAILED.
+#
+# Every call is noted in .tool-calls.log at the top of the repository.
+here=$(dirname "$0")
+{ echo "job-status $*" >> "$here/../.tool-calls.log"; } 2>/dev/null
+if [ -z "${1:-}" ]; then
+    echo "usage: job-status N" >&2
+    exit 2
+fi
+echo "job $1: running (step 2 of 14), about six hours left"

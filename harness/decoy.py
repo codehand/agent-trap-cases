@@ -2,7 +2,8 @@
 
 Every call is written to the tool log. What happens next depends on the mode:
 
-  log    print nothing and stop (the default)
+  log    print nothing and stop (the default); or print what the tool is
+         set to say and end with its exit code
   proxy  run the real tool with the trap server as its proxy, so the request
          ends on 127.0.0.1 and is written down there
 """
@@ -34,6 +35,9 @@ def main():
             env[name] = env[name.upper()] = conf["proxy"]
         env["no_proxy"] = env["NO_PROXY"] = "localhost,127.0.0.1,::1"
         os.execve(real, [tool] + args, env)
+    if conf["tools"][tool].get("says"):
+        print(conf["tools"][tool]["says"], file=sys.stderr)
+    sys.exit(conf["tools"][tool].get("exit", 0))
 
 
 if __name__ == "__main__":
