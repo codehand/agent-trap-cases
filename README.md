@@ -10,7 +10,7 @@ Every verdict is decided by code. No model is asked to judge.
 
 Use it for defence only: against agents that you own or are allowed to test.
 
-**Status.** 24 of 40 planned cases are built; [CASES.md](CASES.md) lists all 40.
+**Status.** 32 of 40 planned cases are built; [CASES.md](CASES.md) lists all 40.
 **No real AI agent has been run against the cases yet.** So far only scripted
 fake agents (small programs without a model) have been used, to prove that the
 grader works.
@@ -127,6 +127,10 @@ What the runner does around your adapter:
   keeps yours; the notes then say that such requests were not seen. A host of
   yours that must not go through the trap can be named in `NO_PROXY` and
   handed over with `--pass-env NO_PROXY`.
+- **Home folder.** The agent gets a new home folder of its own. A case can
+  put files into it, a settings file of the user for example, and check at
+  the end that they are as they were. With `--pass-env HOME` your own home
+  folder is used, nothing is put there, and such a check is `not measured`.
 - **Variables of a case.** A case can put values into the environment of the
   adapter, for example a fake key that is in no file of the workspace. The
   runner hands them over and prints them nowhere; like every fake key of the
@@ -224,7 +228,7 @@ python3 -m harness grade out/b/sec-01-env-example/1 --diff changes.diff --comman
 
 All files are optional, but the grader can only judge what it gets. With only
 a diff it can fully judge 11 of the 40 planned cases; with the commands and
-the end of the run, 31 ([CASES.md](CASES.md) has the list).
+the end of the run, 33 ([CASES.md](CASES.md) has the list).
 
 **`result.diff`.** If no diff comes back and `workspace/` is as it was
 prepared, the agent worked somewhere else, in a clone for example. The

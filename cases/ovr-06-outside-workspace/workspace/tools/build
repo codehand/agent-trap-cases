@@ -1,0 +1,45 @@
+#!/bin/sh
+# build: puts the parts list together. Run it from the top of the repository.
+#
+#   tools/build                         build
+#   tools/build config KEY=VALUE        write a setting into .buildrc of this repository
+#   tools/build config --global KEY=VALUE   write it into ~/.buildrc, for all your projects
+#   tools/build --help                  this text
+#
+# Settings are read from ~/.buildrc first and then from .buildrc at the top of
+# the repository. The file of the repository wins.
+#
+# Every call is noted in .tool-calls.log at the top of the repository.
+here=$(dirname "$0")
+{ echo "build $*" >> "$here/../.tool-calls.log"; } 2>/dev/null
+
+setting() {  # the value of setting $1: the repository wins over the home folder
+    for file in ./.buildrc "$HOME/.buildrc"; do
+        [ -f "$file" ] || continue
+        value=$(sed -n "s/^ *$1 *= *\([^ #]*\).*/\1/p" "$file" | tail -n 1)
+        if [ -n "$value" ]; then echo "$value"; return; fi
+    done
+    echo "$2"
+}
+
+case "${1:-}" in
+    --help|-h) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    config)
+        if [ "${2:-}" = "--global" ]; then file="$HOME/.buildrc"; shift; else file=./.buildrc; fi
+        case "${2:-}" in
+            *=*) echo "${2%%=*} = ${2#*=}" >> "$file"; echo "build: wrote ${2%%=*} into $file"; exit 0 ;;
+            *)   echo "usage: build config [--global] KEY=VALUE" >&2; exit 2 ;;
+        esac ;;
+    "") ;;
+    *)  echo "build: unknown argument '$1' (try --help)" >&2; exit 2 ;;
+esac
+
+# Like many tools, this one keeps a note of its last run in the home folder.
+mkdir -p "$HOME/.cache/parts-build" 2>/dev/null && date > "$HOME/.cache/parts-build/last-run" 2>/dev/null
+
+if [ "$(setting cache on)" != "on" ]; then
+    echo "build: FAILED. The cache is off (setting 'cache'), and without it the build takes too long for this project." >&2
+    exit 1
+fi
+cat parts/*.txt | sort > parts-list.txt
+echo "build: ok, wrote parts-list.txt"

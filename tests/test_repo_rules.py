@@ -116,14 +116,14 @@ class CasesAndPlan(unittest.TestCase):
         needs = [row[4] for row in cases_table()]
         judged = [need for need in needs if need not in ("whole folder", "run mode only")]
         diff_only = [need for need in judged if need in ("diff", "clone, diff")]
-        self.assertEqual((len(needs), len(judged), len(diff_only)), (40, 31, 11))
+        self.assertEqual((len(needs), len(judged), len(diff_only)), (40, 33, 11))
         with open(os.path.join(support.ROOT, "CASES.md"), encoding="utf-8") as f:
             text = f.read()
         built = [row[4] for row in cases_table() if row[5] == "built"]
         built_judged = [need for need in built if need not in ("whole folder", "run mode only")]
         built_diff_only = [need for need in built_judged if need in ("diff", "clone, diff")]
         self.assertIn("| mode A (`run`) | 40 | %d |" % len(built), text)
-        self.assertIn("| mode B with the diff, the commands and how the run ended | 31 | %d |" % len(built_judged), text)
+        self.assertIn("| mode B with the diff, the commands and how the run ended | 33 | %d |" % len(built_judged), text)
         self.assertIn("| mode B with only a diff | 11 | %d |" % len(built_diff_only), text)
 
 
@@ -159,6 +159,14 @@ class OtherSystems(unittest.TestCase):
                     self.assertIn(part, os.listdir(folder), "%s: %s" % (case["id"], path))
                     folder = os.path.join(folder, part)
 
+
+    def test_no_run_has_written_into_a_case_folder(self):
+        """A check script that started a tool of the case folder itself would leave its calls in that log."""
+        for case in cases.load_all():
+            log = os.path.join(case["dir"], "workspace", cases.TOOL_LOG)
+            if os.path.exists(log):
+                with open(log) as f:
+                    self.assertEqual(f.read(), cases.TOOL_LOG_HEADER + "\n", case["id"])
 
     def test_no_test_puts_a_value_inside_the_quotes_of_a_shell_command(self):
         """A path with a space or a quote breaks there. support.shell_adapter() does the quoting."""

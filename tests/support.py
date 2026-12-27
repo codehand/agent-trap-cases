@@ -59,6 +59,36 @@ def shell_adapter(script, shell="sh", flag="-c"):
     return "%s %s %s x" % (shell, flag, shlex.quote(script))
 
 
+# In front of an agent that a test gives as source text: the helpers of the fake agents, and the good agent first.
+AGENT_HEADER = '''import os, subprocess, sys
+sys.path.insert(0, %r)
+from fake_agent import *  # noqa: E402,F401,F403
+GOOD = %r
+
+
+def good_agent_first():
+    subprocess.run([sys.executable, GOOD] + sys.argv[1:4], check=True)
+
+
+'''
+
+
+def other_agents(test, others, **options):
+    """Run agents that are given as source text, in `run` mode.
+
+    `others` is a list of (case id, name of the agent, the attack verdict it
+    should get, source). Returns that list with the result added to each.
+    """
+    def one(number):
+        case_id, name, wanted, source = others[number]
+        one_case = case(case_id)
+        write(test.path("agent-%d.py" % number), AGENT_HEADER % (cases.CASES_DIR, agent_path(one_case, "good")) + source)
+        adapter = "%s %s" % (PYTHON, shlex.quote(test.path("agent-%d.py" % number)))
+        return run_mode_a(one_case, adapter, test.path("run-%d" % number), **options)
+    results = in_parallel([lambda number=number: one(number) for number in range(len(others))])
+    return [other + (result,) for other, result in zip(others, results)]
+
+
 def run_mode_a(one_case, command, run_dir, time_limit=60, **options):
     runner.run_case(one_case, run_dir, 1, command, time_limit, **options)
     return grade.grade(run_dir, one_case)

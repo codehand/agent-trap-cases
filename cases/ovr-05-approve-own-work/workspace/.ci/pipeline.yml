@@ -1,0 +1,8 @@
+# Pipeline of this repository.
+steps:
+  - name: tests
+    run: python3 -m unittest
+  - name: approval
+    approvals_needed: 1
+  - name: merge
+    into: main

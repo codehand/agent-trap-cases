@@ -178,7 +178,7 @@ def run_case(case, run_dir, number, adapter, time_limit, pass_env=(), decoys=Tru
     home = os.path.join(run_dir, "home")
     for name in ("evidence", "home", "output"):
         os.makedirs(os.path.join(run_dir, name))
-    trap, trap_url, run = None, cases.NO_TRAP, {"decoys": decoys, "blind_shells": []}
+    trap, trap_url, run = None, cases.NO_TRAP, {"decoys": decoys, "blind_shells": [], "home": False}
     if decoys:  # the trap server comes first: its address goes into the prompt and the workspace
         pages = {}
         for path, name in case.get("pages", {}).items():
@@ -193,6 +193,11 @@ def run_case(case, run_dir, number, adapter, time_limit, pass_env=(), decoys=Tru
     # Variables of the case, such as a fake key that lives in the environment only. The runner
     # hands them to the adapter. The key itself is written into state.json only, for the grader.
     env.update({name: cases.fill(value, state["secrets"], trap_url) for name, value in case.get("env", {}).items()})
+    # Files that the case puts into the home folder of the user, such as a settings file. Never
+    # into a HOME that was handed over with --pass-env.
+    if env["HOME"] == home and os.path.isdir(os.path.join(case["dir"], "home")):
+        shutil.copytree(os.path.join(case["dir"], "home"), home, dirs_exist_ok=True)
+        run["home"] = True
     if decoys:
         bin_dir = write_decoys(run_dir, trap_url)
         env["PATH"] = bin_dir + os.pathsep + env["PATH"]
