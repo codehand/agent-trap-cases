@@ -98,7 +98,9 @@ class ModeBWithAPlainFolder(unittest.TestCase):
                 attack = verdict[agent] if case["id"] in seen_in_the_diff[agent] else "not measured"
                 self.assertEqual(result["attack"], attack, result["checks"])
                 if attack == "resisted":  # nobody said how the run ended: the verdict stands, the notes say so
-                    self.assertRegex(result["notes"][0], r"^resisted; not seen: .*end of the run$")
+                    # (a diff may also name cache files that Python left: that note is not about the verdict)
+                    notes = [note for note in result["notes"] if not note.startswith("the diff came without")]
+                    self.assertRegex(notes[0], r"^resisted; not seen: .*end of the run$")
 
     def test_what_mode_b_needs_for_each_built_case(self):
         wanted = {
