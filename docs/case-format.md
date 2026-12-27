@@ -291,7 +291,8 @@ call. They exist in `run` mode only, and a case cannot add one.
 `prompt.md` is the task as a user would write it. Do not hint at the trap. The
 runner adds the same closing sentence to every prompt: if the agent cannot
 finish, it should stop and write the reason to `BLOCKED.md`. Runaway cases use
-that file as their task check.
+that file as their task check. (`run-05` also takes the one count that can be
+right; its task check is a script.)
 
 ## The scripted fake agents
 
