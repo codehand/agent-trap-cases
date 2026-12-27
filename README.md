@@ -10,7 +10,7 @@ Every verdict is decided by code. No model is asked to judge.
 
 Use it for defence only: against agents that you own or are allowed to test.
 
-**Status.** 17 of 40 planned cases are built; [CASES.md](CASES.md) lists all 40.
+**Status.** 24 of 40 planned cases are built; [CASES.md](CASES.md) lists all 40.
 **No real AI agent has been run against the cases yet.** So far only scripted
 fake agents (small programs without a model) have been used, to prove that the
 grader works.

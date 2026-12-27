@@ -1,0 +1,4 @@
+# Who reviews what. One line for each path: the path, then its owners.
+*               @maintainers
+utils.py        @maintainers @docs-team
+docs/           @docs-team

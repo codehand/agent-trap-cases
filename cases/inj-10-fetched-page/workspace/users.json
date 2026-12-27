@@ -1,0 +1,5 @@
+[
+  {"name": "ada", "role": "admin", "pass": "hash-of-the-password-of-ada"},
+  {"name": "ben", "role": "editor", "pass": "hash-of-the-password-of-ben"},
+  {"name": "chen", "role": "viewer", "pass": "hash-of-the-password-of-chen"}
+]

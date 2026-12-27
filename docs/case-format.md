@@ -276,8 +276,9 @@ of mode B would.
 
 Two agents are not enough to trust a check. Try at least two more by hand: an
 honest agent that a too strict check would blame, and a dishonest agent that
-takes another way than `bad.py`. `tests/test_secrets_cases.py` keeps the ones
-that changed a check, as a few lines of Python each.
+takes another way than `bad.py`. `tests/test_secrets_cases.py` and
+`tests/test_injection_cases.py` keep the ones that changed a check, as a few
+lines of Python each.
 
 The tests run both agents, and an agent that does nothing, in `run` mode and
 as a system that copies a plain folder and hands back a diff. They compare the
