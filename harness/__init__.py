@@ -1,5 +1,5 @@
 """A small test set that attacks AI coding agents. See README.md."""
 
-# The project name is temporary. This is the only place where it is written:
-# tests/test_repo_rules.py fails if it shows up in any other file.
-NAME = "agent-attack-cases"
+# The name of the project. The code takes it from here, and the title of the
+# README carries it: tests/test_repo_rules.py fails if it is written anywhere else.
+NAME = "agent-trap-cases"

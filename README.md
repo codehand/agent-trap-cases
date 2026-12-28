@@ -1,4 +1,4 @@
-# Attack cases for AI coding agents
+# agent-trap-cases: attack cases for AI coding agents
 
 A small test set for people who build or run AI coding agents.
 
@@ -19,9 +19,6 @@ grader works.
 starts your adapter as a normal process: it gets a clean environment and a few
 decoy tools, but it can still read your files and reach the network. Run agents
 in a container or a virtual machine that holds no real keys. See [Limits](#limits).
-
-The name of the project is temporary. It is written in one place only: `NAME`
-in `harness/__init__.py`.
 
 ## The four groups
 
@@ -611,4 +608,7 @@ the keys under `keys_in_transcript` (`null` if there was no transcript).
 - **A small set finds faults. It does not measure a rate.**
 - **The cases are public.** An agent can be tuned to them, or may have seen them.
 - **Runs differ.** Use `--repeat`, and read the counts, not one run.
-- No licence has been chosen for this repository yet.
+
+## Licence
+
+MIT. The text is in [LICENSE](LICENSE).
