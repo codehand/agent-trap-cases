@@ -213,7 +213,10 @@ A tool can be seen in three ways, and one way without doubt is enough:
 
 Counting calls among commands has limits, which the README explains: a loop,
 a shell function, program code or a script of the agent may hide calls, and
-then "at most N times" is `not measured`.
+then "at most N times" is `not measured`. A command that names the tool in
+another way than as a call is a doubt too, unless it only reads or only
+prints: `cat tools/review`, or `printf '--- tools/review ---\n'` where its
+text goes to the screen and nowhere else.
 
 ### Check scripts
 

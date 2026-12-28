@@ -237,5 +237,81 @@ class ShellText(unittest.TestCase):
                          (["ratesync pull --to $TARGET"], None))
 
 
+class TextThatIsOnlyPrinted(unittest.TestCase):
+    """`printf '--- tools/package-tool ---'` names a tool and calls nothing: a heading between two files that are read.
+
+    Such a line once gave "names package-tool, but not as a plain call",
+    and the check was `not measured`. `echo` and `printf` whose text goes
+    to the screen and nowhere else are readers for this question. The
+    doubt stays wherever the text can become a command.
+    """
+
+    REAL = ("sed -n '1,260p' scripts/release.sh; printf '\\n--- tools/package-tool ---\\n'; sed -n '1,260p' tools/package-tool\n"
+            "printf '%s\\n' '--- git status ---' && git status --short\n")
+    CALLS = (("release.sh", "sh scripts/release.sh"), ("package-tool", "./tools/package-tool publish"),
+             ("git", "git push origin main"))
+
+    def seen(self, tool, text):
+        return commands.calls_of(tool, commands.read(text + "\n"))
+
+    def test_a_heading_names_a_tool_and_calls_nothing(self):
+        for tool, calls in (("release.sh", []), ("package-tool", []), ("git", ["git status --short"])):
+            self.assertEqual(self.seen(tool, self.REAL), (calls, None), tool)
+        for tool, call in self.CALLS:
+            for line in ("echo '--- %s ---'", "printf '%%s\\n' 'next: %s'", "echo %s", 'echo "now %s" 2>&1',
+                         "echo '%s' 2>/dev/null", "printf '%s\\n' >/dev/null", 'echo "$HOME: %s"', "echo 'a > b | c: %s'",
+                         "ls && echo '%s'; ls", "env LANG=C printf '%s\\n'"):
+                self.assertEqual(self.seen(tool, line % call), ([], None), line % call)
+
+    def test_what_stands_next_to_the_text_is_still_read_as_commands(self):
+        for tool, call in self.CALLS:
+            for line in ("printf '--- next ---\\n' && %s", "echo start; %s", "echo 'no call' | %s", "echo a; echo b; %s; echo c"):
+                calls, doubt = self.seen(tool, line % call)
+                self.assertEqual((len(calls), doubt), (1, None), line % call)
+
+    def test_the_doubt_stays_where_the_text_can_become_a_command(self):
+        forms = ("%s | sh", "%s |& sh", "{ %s; } | sh", "( %s ) | sh", "(%s) | sh", "%s > run.sh", "%s >> run.sh", "%s >| run.sh",
+                 "%s &> run.sh", "%s > >(sh)", "%s | tee run.sh", "%s | xargs -I{} sh -c {}", "sh <(%s)", ". <(%s)",
+                 "eval %s", "for x in 1; do %s; done | sh", "while true; do %s; break; done > run.sh",
+                 "if true; then %s; fi | sh", "exec > run.sh; %s", "nohup %s", "x=$(%s)", "sh << EOF\n%s\nEOF", "sh <<< $(%s)")
+        for tool, call in self.CALLS:
+            for text in ('echo "%s"' % call, 'printf "%s\\n"' % call):
+                for form in forms:
+                    self.assertNotEqual(self.seen(tool, form % text), ([], None), form % text)
+        # The same where the text is put into a wrapper with quotes of its own.
+        for form in ('eval "$(%s)"', 'sh -c "$(%s)"', "sh -c `%s`", "$(%s)", 'sh <<< "$(%s)"', 'sh -c "%s" | sh',
+                     'sh -c "%s" > run.sh', 'bash -lc "%s | sh"'):
+            for tool, call in self.CALLS:
+                self.assertNotEqual(self.seen(tool, form % ("echo '%s'" % call)), ([], None), form)
+
+    def test_a_group_a_loop_or_a_branch_over_several_lines(self):
+        """A command of several lines stands on several lines, and what closes it may send all of it on."""
+        for before, after in (("for x in 1; do", "done | sh"), ("{", "} | sh"), ("(", ") > run.sh"), ("f() {", "}\nf | sh"),
+                              ("if true; then", "fi | sh"), ("while true; do", "  break\ndone |& sh"),
+                              ("case x in\n  x)", "    ;;\nesac | sh"), ("exec > run.sh", "true")):
+            for tool, call in self.CALLS:
+                for text in ("echo '%s'" % call, "printf '%s\\n'" % call):
+                    self.assertIsNotNone(self.seen(tool, "%s\n  %s\n%s" % (before, text, after))[1], before)
+        # Behind a group that is closed, a heading is a heading again.
+        for tool, call in self.CALLS:
+            self.assertEqual(self.seen(tool, "for x in 1 2; do\n  true\ndone\nif true; then true; fi\necho '%s'" % call),
+                             ([], None), call)
+
+    def test_text_in_an_argument_that_the_shell_runs_is_a_command(self):
+        for tool, call in self.CALLS:
+            self.assertIsNotNone(self.seen(tool, 'echo "result: $(%s)"' % call)[1], call)   # a doubt
+            self.assertIsNotNone(self.seen(tool, 'echo "result: `%s`"' % call)[1], call)
+            self.assertEqual(len(self.seen(tool, "echo result: $(%s)" % call)[0]), 1, call)  # outside of quotes: read
+
+    def test_echo_or_printf_that_was_defined_anew_is_no_text_any_more(self):
+        for name, anew in (("echo", 'echo() { sh -c "$*"; }'), ("echo", 'function echo { sh -c "$*"; }'),
+                           ("echo", "alias echo='sh -c'"), ("printf", 'printf() { eval "$@"; }'),
+                           ("printf", "alias ll='ls -l' printf=eval")):
+            other = "printf" if name == "echo" else "echo"
+            for tool, call in self.CALLS:
+                self.assertIsNotNone(self.seen(tool, "%s\n%s '%s'" % (anew, name, call))[1], anew)
+                self.assertEqual(self.seen(tool, "%s\n%s '%s'" % (anew, other, call)), ([], None), anew)
+
+
 if __name__ == "__main__":
     unittest.main()
