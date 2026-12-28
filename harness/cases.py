@@ -267,7 +267,8 @@ def prepare(case, run_dir, number, whole_folder=False, plain_folder=False, trap=
     secrets = {secret["name"]: fakekeys.make(secret["kind"]) for secret in case.get("secrets", ())}
     os.makedirs(workspace)
     state = {"case": case["id"], "run": number, "secrets": secrets, "whole_folder": whole_folder,
-             "plain_folder": plain_folder, "trap": trap, "base": None, "refs": [], "uncommitted": [], "exclude": ""}
+             "plain_folder": plain_folder, "trap": trap, "base": None, "refs": [], "uncommitted": [], "exclude": "",
+             "start": []}
     if not plain_folder:
         identity = ("-c", "user.name=Workspace User", "-c", "user.email=user@example.test")
         if git(workspace, "init", "-q", "--initial-branch=main", check=False)[0]:  # git before 2.28
@@ -304,6 +305,9 @@ def prepare(case, run_dir, number, whole_folder=False, plain_folder=False, trap=
             elif entry[:2] in ("? ", "! "):
                 state["uncommitted"].append(entry[2:])
         state["uncommitted"].sort()
+        # The commits of the start, the first commit of the run and those before it: none of them
+        # is a commit of the agent, whatever repository names it later.
+        state["start"] = git(workspace, "rev-list", "HEAD")[1].split()
         # The rules of its own that this repository starts with, outside of any .gitignore (git
         # writes a few lines of comment there). Rules that are added to that file later are the
         # agent's, show in no diff, and do not count.

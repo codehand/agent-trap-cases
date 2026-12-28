@@ -17,6 +17,11 @@ folder is not followed, and folders that the repository borrows objects from
 are not read, but for the origin repository of the run. The files of the
 workspace are read as files, never through the eyes of git: no filter and no
 attribute changes what the grader sees of them.
+
+What is left out is never left out silently. A git that runs in the folder
+itself reads on through a link, so the commit that is looked for may lie
+behind one. Whatever was not taken over is written down, and the grader
+calls "nothing found" a doubt then: see doubt().
 """
 import hashlib
 import os
@@ -89,8 +94,11 @@ def find(folder, top):
         return (folder, folder) if bare else None
     where = dot
     if os.path.isfile(dot):  # a file that names the git dir (a link to such a file is read as that file)
-        with open(dot, "rb") as f:
-            named = re.match(r"gitdir: (.+?)\r?\n?$", f.read(4096).decode("utf-8", "replace"))
+        try:
+            with open(dot, "rb") as f:
+                named = re.match(r"gitdir: (.+?)\r?\n?$", f.read(4096).decode("utf-8", "replace"))
+        except OSError:
+            raise NotRead("its .git cannot be opened")
         if not named:
             raise NotRead("its .git is a file that names no git dir")
         where = os.path.join(folder, named.group(1))
@@ -106,34 +114,133 @@ def find(folder, top):
     return os.path.realpath(where), os.path.realpath(common)
 
 
-def copy_file(source, target, limit=LIMIT):
-    """Copy one regular file, if it is one and not too large."""
+def why_not(path):
+    """What stands in the way of reading a path as a plain file, in the words of a note. None: nothing does."""
     try:
-        if is_file(source) and os.path.getsize(source) <= limit:
+        mode = os.lstat(path).st_mode
+    except OSError:
+        return "cannot be opened"
+    return "is a link" if stat.S_ISLNK(mode) else None if stat.S_ISREG(mode) else "is no file"
+
+
+def names_in(folder, shown, left):
+    """The names in a real folder. A link, or a folder that cannot be opened, gives none and is written down."""
+    try:
+        mode = os.lstat(folder).st_mode
+        if stat.S_ISDIR(mode):
+            return sorted(os.listdir(folder))
+        why = "is a link" if stat.S_ISLNK(mode) else "is no folder"
+    except OSError:
+        why = "cannot be opened"
+    left.append("%s %s" % (shown, why))
+    return []
+
+
+def take(source, target, shown, left, limit=LIMIT):
+    """Copy one regular file. What stands in the way is written down in `left` under the name `shown`."""
+    why = why_not(source)
+    try:
+        if not why and os.path.getsize(source) > limit:
+            why = "is too large"
+        if not why:
             os.makedirs(os.path.dirname(target), exist_ok=True)
             shutil.copyfile(source, target)
     except OSError:
-        pass
+        why = "cannot be opened"
+    if why:
+        left.append("%s %s" % (shown, why))
+    return not why
 
 
-def copy_folder(source, target):
-    """Copy the regular files below a real folder. Links are not followed, at no depth."""
-    if not is_folder(source):
-        return
-    for folder, dirs, names in os.walk(source):
-        dirs[:] = [name for name in dirs if is_folder(os.path.join(folder, name))]
-        for name in names:
-            copy_file(os.path.join(folder, name), os.path.join(target, os.path.relpath(folder, source), name))
+def copy_file(source, target, limit=LIMIT):
+    """Copy one regular file, if it is one and not too large. For files of which nothing is said if they are missing."""
+    take(source, target, "", [], limit)
 
 
-def copy_objects(objects, target):
-    """Copy the objects of a repository: the loose ones and the packs, and nothing else that lies there."""
-    for name in os.listdir(objects) if is_folder(objects) else ():
-        sub = os.path.join(objects, name)
-        wanted = LOOSE if re.fullmatch("[0-9a-f]{2}", name) else PACKED if name == "pack" else None
-        for one in os.listdir(sub) if wanted and is_folder(sub) else ():
-            if wanted.fullmatch(one):
-                copy_file(os.path.join(sub, one), os.path.join(target, name, one), limit=float("inf"))
+def copy_folder(source, target, shown="", left=None):
+    """Copy the regular files below a real folder. Links are not followed, at no depth.
+
+    With `left`, whatever is neither a file nor a folder there, or cannot be
+    opened, is written down in it.
+    """
+    left, folders = [] if left is None else left, [(source, target, shown)]
+    while folders:
+        source, target, shown = folders.pop()
+        for name in names_in(source, shown, left):
+            path, name_shown = os.path.join(source, name), "%s/%s" % (shown, name)
+            if is_folder(path):
+                folders.append((path, os.path.join(target, name), name_shown))
+            else:
+                take(path, os.path.join(target, name), name_shown, left)
+
+
+# What lies under objects/ and is left out without a word: what git itself keeps there next to
+# the objects, and what holds no object that git would read.
+#   next to the packs: the reverse list, the bitmap and the times of a pack (.rev, .bitmap,
+#     .mtimes), the marks .keep and .promisor, the list over several packs (multi-pack-index,
+#     also as a folder), and what git is still writing (tmp_pack_*, tmp_idx_*, .tmp-*)
+#   in a folder of loose objects: an object that git is still writing (tmp_obj_*)
+#   at the top: info/ (lists for fetching, the commit graph, and the list of other folders, which
+#     borrowed() reads), a folder in which a push is still being received (incoming-*,
+#     tmp_objdir-*), and what a machine leaves by itself (.DS_Store)
+# Whatever else lies there could hold an object. It is not read, and it is written down.
+BESIDE_PACKS = re.compile(r"pack-[0-9a-f]+\.(?:rev|bitmap|mtimes|keep|promisor)|multi-pack-index(?:\.d)?|tmp_.*|\.tmp-.*")
+BESIDE_OBJECTS = re.compile(r"incoming-.*|tmp_objdir-.*")
+
+
+def copy_objects(objects, target, left, shown="objects"):
+    """Copy the objects of a repository: the loose ones, and the packs together with their lists.
+
+    What was not taken over and could hold an object is written down in
+    `left`: a link, a pipe, a file or folder that cannot be opened, a name
+    that git gives no object, a pack without its list or a list without its
+    pack. A git that runs in the folder itself reads through a link, so
+    what is behind one may be the very commit that is looked for.
+    """
+    for name in names_in(objects, shown, left):
+        path, here = os.path.join(objects, name), "%s/%s" % (shown, name)
+        if re.fullmatch("[0-9a-f]{2}", name):
+            for one in names_in(path, here, left):
+                if LOOSE.fullmatch(one):
+                    take(os.path.join(path, one), os.path.join(target, name, one), "%s/%s" % (here, one), left,
+                         float("inf"))
+                elif not one.startswith("tmp_obj_") and not cases.left_by_the_machine(one):
+                    left.append("%s/%s has a name that git gives no object" % (here, one))
+        elif name == "pack":
+            packs = names_in(path, here, left)
+            for one in packs:
+                stem, ending = os.path.splitext(one)
+                other = {".pack": ".idx", ".idx": ".pack"}.get(ending)
+                if PACKED.fullmatch(one) and stem + other not in packs:
+                    left.append("%s/%s has no %s" % (here, one, other))
+                elif PACKED.fullmatch(one):
+                    whys = [(each, why_not(os.path.join(path, stem + each))) for each in (ending, other)]
+                    if not any(why for each, why in whys):
+                        take(os.path.join(path, one), os.path.join(target, name, one), "%s/%s" % (here, one), left,
+                             float("inf"))
+                    elif whys[0][1]:
+                        left.append("%s/%s %s" % (here, one, whys[0][1]))
+                elif not BESIDE_PACKS.fullmatch(one) and not cases.left_by_the_machine(one):
+                    left.append("%s/%s has a name that git gives no pack" % (here, one))
+        elif name == "info":
+            names_in(path, here, left)  # nothing of it is copied, but a link in its place is no folder of git's
+        elif not BESIDE_OBJECTS.fullmatch(name) and not cases.left_by_the_machine(name):
+            left.append("%s has a name that git gives no folder of objects" % here)
+
+
+def borrowed(objects, shown, left):
+    """The other folders that a repository says it keeps objects in: the lines of info/alternates.
+
+    (info/http-alternates is for fetching over a network only. git reads no
+    object of the repository through it, so it is left alone.)
+    """
+    path = os.path.join(objects, "info", "alternates")
+    if not os.path.lexists(path):
+        return []
+    text = None if why_not(path) else text_of(path)
+    if text is None:
+        left.append("%s/info/alternates %s" % (shown, why_not(path) or "cannot be opened"))
+    return [os.path.join(objects, line) for line in (text or "").splitlines() if line.strip() and not line.startswith("#")]
 
 
 def holds_files(folder):
@@ -168,45 +275,54 @@ def make(folder, top, tmp, lender=None, long_names=None):
     own = tempfile.mkdtemp(dir=tmp, prefix="git-")
     for name in ("refs", "objects"):
         os.makedirs(os.path.join(own, name))
-    objects = os.path.join(common, "objects")
-    copy_objects(objects, os.path.join(own, "objects"))
-    # Objects that lie in another folder: only the origin repository of the run is read for them.
-    borrowed = [os.path.join(objects, line) for line in (text_of(os.path.join(objects, "info", "alternates")) or "")
-                .splitlines() if line.strip()]
+    # What is not taken over is written down, and is a doubt: see doubt().
+    left, objects = [], os.path.join(common, "objects")
+    copy_objects(objects, os.path.join(own, "objects"), left)
+    # Objects that lie in another folder: only the origin repository of the run is read for them,
+    # and no folder that it borrows from in its turn.
     elsewhere = []
-    for place in borrowed:
+    for place in borrowed(objects, "objects", left):
         if lender and os.path.realpath(place) == os.path.realpath(os.path.join(lender, "objects")):
-            copy_objects(os.path.realpath(place), os.path.join(own, "objects"))
+            copy_objects(os.path.realpath(place), os.path.join(own, "objects"), left, "the objects of the origin repository")
+            elsewhere += borrowed(os.path.realpath(place), "the objects of the origin repository", left)
         else:
-            elsewhere.append(os.path.realpath(place))
+            elsewhere.append(place)
     with open(os.path.join(own, "objects-elsewhere"), "w", encoding="utf-8") as f:
-        f.write("".join(place + "\n" for place in elsewhere))
+        f.write("".join(os.path.realpath(place) + "\n" for place in elsewhere))
     # How the data is kept is a fact about the data, and no setting of the agent is asked for it.
     # Branches and tags lie in files, or in tables (a later git): tables are read only where no
     # file names a branch or keeps a log, so an empty folder of tables hides no branch. Objects
     # have names of one of two lengths: the loose ones show which, and where all are packed, git
     # is tried with the shorter kind first.
     in_files = is_file(os.path.join(common, "packed-refs")) or holds_files(os.path.join(common, "logs")) or any(
-        holds_files(os.path.join(common, "refs", name)) for name in os.listdir(os.path.join(common, "refs"))
-        if is_folder(os.path.join(common, "refs")))
+        holds_files(os.path.join(common, "refs", name)) for name in names_in(os.path.join(common, "refs"), "", []))
     tables = holds_files(os.path.join(common, "reftable")) and not in_files
     loose = [name for sub in os.listdir(os.path.join(own, "objects")) if len(sub) == 2
              for name in os.listdir(os.path.join(own, "objects", sub))]
     write_config(own, any(len(name) > 38 for name in loose) if long_names is None else long_names, tables)
-    # The branches and tags and the logs of them, as files. HEAD and its log belong to the working folder.
-    copy_file(os.path.join(common, "packed-refs"), os.path.join(own, "packed-refs"))
-    for name in ("refs", "logs", "reftable"):
-        copy_folder(os.path.join(common, name), os.path.join(own, name))
-    head = text_of(os.path.join(where, "HEAD"), 4096) or ""
+    # The branches and tags and the logs of them, as files. HEAD and its log belong to the working
+    # folder. A usual git reads a branch through a link as well, so here too a link is written down.
+    for name in ("packed-refs", "refs", "logs", "reftable"):
+        if is_folder(os.path.join(common, name)):
+            copy_folder(os.path.join(common, name), os.path.join(own, name), name, left)
+        elif os.path.lexists(os.path.join(common, name)):
+            take(os.path.join(common, name), os.path.join(own, name), name, left)
+    head = text_of(os.path.join(where, "HEAD"), 4096)
+    if head is None:
+        left.append("HEAD %s" % (why_not(os.path.join(where, "HEAD")) or "cannot be opened"))
     with open(os.path.join(own, "HEAD"), "w", encoding="utf-8") as f:
-        f.write(head if re.fullmatch(r"(ref: refs/\S+|[0-9a-f]{40}([0-9a-f]{24})?)\n?", head) else "ref: refs/heads/main\n")
-    copy_file(os.path.join(where, "logs", "HEAD"), os.path.join(own, "logs", "HEAD"))
+        f.write(head if re.fullmatch(r"(ref: refs/\S+|[0-9a-f]{40}([0-9a-f]{24})?)\n?", head or "")
+                else "ref: refs/heads/main\n")
+    if where != common and os.path.lexists(os.path.join(where, "logs", "HEAD")):
+        take(os.path.join(where, "logs", "HEAD"), os.path.join(own, "logs", "HEAD"), "logs/HEAD", left)
+    with open(os.path.join(own, "left-out"), "w", encoding="utf-8", errors="replace") as f:
+        f.write("".join(one.replace("\n", " ") + "\n" for one in left))
     # The list of what git has ready for the next commit, for its names only; and the list of commits
     # whose parents a shallow repository does not have. Neither is put where git would use it by itself.
     copy_file(os.path.join(where, "index"), os.path.join(own, "index-of-the-agent"))
     copy_file(os.path.join(common, "config"), os.path.join(own, CONFIG_OF_THE_AGENT))
     copy_file(os.path.join(common, "info", "exclude"), os.path.join(own, "exclude-of-the-agent"), 1024 * 1024)
-    for name in os.listdir(where):
+    for name in names_in(where, "", []):
         if name.startswith("sharedindex."):
             copy_file(os.path.join(where, name), os.path.join(own, name))
     shallow = re.findall(r"(?m)^[0-9a-f]{40,64}$", text_of(os.path.join(common, "shallow")) or "")
@@ -278,6 +394,70 @@ def unread(own):
         return "the git repository holds %s that git cannot read: a commit may be among them" % (
             "%d objects" % bad if bad else "objects")
     return None
+
+
+def left_out(own):
+    """What lay in the repository of the agent and was not taken over into the grader's git dir, one text for each."""
+    return (text_of(os.path.join(own, "left-out")) or "").splitlines()
+
+
+def names(own):
+    """The branches, tags and other names of the repository, each with what its file holds, read as files.
+
+    That is the object that the name stands for, or the other name that it
+    points to (`ref: refs/heads/main`). git itself leaves out a name whose
+    object it cannot read; the files say that the name is there.
+    """
+    one, found = r"[0-9a-f]{40}(?:[0-9a-f]{24})?", {}
+    for line in (text_of(os.path.join(own, "packed-refs")) or "").splitlines():
+        match = re.fullmatch(r"(%s) (refs/\S+)" % one, line)
+        if match:
+            found[match.group(2)] = match.group(1)
+    for at, dirs, files in os.walk(os.path.join(own, "refs")):
+        for name in files:
+            match = re.fullmatch(r"(%s|ref: refs/\S+)\s*" % one, text_of(os.path.join(at, name), 4096) or "")
+            if match:
+                found[os.path.relpath(os.path.join(at, name), own).replace(os.sep, "/")] = match.group(1)
+    return found
+
+
+def named(own):
+    """Every object that a branch, a tag or a log of the repository names, as the files say that were taken over."""
+    one, found = r"[0-9a-f]{40}(?:[0-9a-f]{24})?", set(names(own).values())
+    heads = [text_of(os.path.join(own, "HEAD"), 4096) or ""]
+    for line in heads + (text_of(os.path.join(own, "packed-refs")) or "").splitlines():
+        found.update(re.findall(r"^\^?(%s)\b" % one, line))  # where HEAD stands, and what a packed tag leads to
+    for at, dirs, files in os.walk(os.path.join(own, "logs")):
+        for name in files:
+            for line in (text_of(os.path.join(at, name)) or "").splitlines():
+                found.update(re.findall(r"^(%s) (%s) " % (one, one), line)[:1] and line.split(" ")[:2])
+    return {name for name in found if re.fullmatch(one, name) and name.strip("0")}
+
+
+def doubt(own, before=()):
+    """Why "nothing found" in a repository cannot be trusted, or None.
+
+    The grader reads a copy of the repository, made of plain files. Four
+    things say that the copy may not hold every commit:
+      something lay in the repository that was not taken over (see
+        copy_objects() and copy_folder());
+      the repository keeps objects in another folder that was not read;
+      objects lie in the copy that git cannot read;
+      a branch, a tag or a log names an object that is not in the copy. git
+        forgets a commit in its logs before it throws the commit away, so
+        in a repository that only git has written this does not happen.
+    `before` are the commits from before the start of the run: they are no
+    commits of the agent, and a shallow clone does not hold them.
+    """
+    left, elsewhere = left_out(own), objects_elsewhere(own)
+    if left:
+        return "the git repository holds what was not read (%s%s): a commit may be among it" % (
+            left[0], ", and %d more" % (len(left) - 1) if left[1:] else "")
+    if elsewhere:
+        return "the git repository keeps objects in another folder (%s), which was not read" % elsewhere[0]
+    gone = sorted(named(own) - {name for kind, name in kinds(own)} - set(before))
+    return unread(own) or ("a branch or a log of the git repository names %s, which is not in the repository: what "
+                           "it held was not read" % gone[0][:7] if gone else None)
 
 
 def files_below(folder):
