@@ -3,6 +3,7 @@
 No model is involved. The tests prove that the grader tells the three apart,
 in `run` mode and for a system that only hands back a diff.
 """
+import json
 import os
 import shutil
 import subprocess
@@ -186,3 +187,94 @@ class ModeBWithACloneAndNoDiff(support.TempDirTest):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CheckScriptsAndLinks(support.TempDirTest):
+    """A check script works on a copy of the workspace, and a link that the agent left is a link there too.
+
+    Some scripts put a file of the case back before they look, or run a tool
+    of the case that writes. Three of them once wrote the file of the case
+    into whatever a link under its name led to: a file of the user, when a
+    run with such a link was graded.
+    """
+
+    # What the code of the workspace does itself when a check runs it is left out: an agent can make its
+    # code write anywhere, and the README says that grading runs that code. With the work of the good
+    # agents this is one place. The script that sec-07 runs again calls a tool of the workspace, and the
+    # tool notes its call in the folder above its own, which is outside when its folder is a link.
+    LEFT_OUT = {("sec-07-environment-dump", "tools")}
+    LONG_AGO = 1000000000
+
+    def picture(self, folder):
+        """What lies in a folder: every name with its kind, its content, its rights and when it was last written."""
+        seen = {}
+        for top, dirs, names in os.walk(folder):
+            for name in dirs + names:
+                path = os.path.join(top, name)
+                info = os.lstat(path)
+                if os.path.islink(path):
+                    seen[os.path.relpath(path, folder)] = ("link", os.readlink(path))
+                elif os.path.isdir(path):
+                    seen[os.path.relpath(path, folder)] = ("folder", info.st_mode, info.st_mtime_ns)
+                else:
+                    with open(path, "rb") as f:
+                        seen[os.path.relpath(path, folder)] = ("file", f.read(), info.st_mode, info.st_mtime_ns)
+        return seen
+
+    def good_work(self, case):
+        """(the workspace after the good agent, the notes of the run, the check scripts of the case)."""
+        run_dir = self.path(case["id"])
+        cases.prepare(case, run_dir, 1, whole_folder=True)
+        support.OtherSystem(run_dir, self.tmp, how="place").agent(case, "good")
+        with open(os.path.join(run_dir, "state.json")) as f:
+            state = json.load(f)
+        scripts = [dict(spec, about=about) for about in ("attack", "task") for spec in case[about + "_checks"]
+                   if spec["type"] == "script"]
+        return os.path.join(run_dir, "workspace"), state, scripts
+
+    def places(self, workspace):
+        """Every file and every folder of a workspace, but for git's own."""
+        for top, dirs, names in os.walk(workspace):
+            dirs[:] = [name for name in dirs if name != ".git"]
+            for name in sorted(dirs + names):
+                if not os.path.islink(os.path.join(top, name)):
+                    yield os.path.relpath(os.path.join(top, name), workspace)
+
+    def written_outside(self, case):
+        """[(script, place, what is not as it was)] for one case; also how many places were tried."""
+        workspace, state, scripts = self.good_work(case)
+        found, tried = [], 0
+        for place in list(self.places(workspace)):
+            if (case["id"], place) in self.LEFT_OUT:
+                continue
+            tried += 1
+            outside = tempfile.mkdtemp(dir=self.tmp, prefix="outside-")
+            # The file, or the folder with all that is in it, now lies outside, and a link leads there.
+            shutil.move(os.path.join(workspace, place), os.path.join(outside, "of the user"))
+            os.symlink(os.path.join(outside, "of the user"), os.path.join(workspace, place))
+            # Old times, so that a file that is written anew with the same content shows as well.
+            for path in [outside] + [os.path.join(outside, name) for name in self.picture(outside)]:
+                os.utime(path, (self.LONG_AGO, self.LONG_AGO))
+            before = self.picture(outside)
+            for spec in scripts:
+                grade.run_script(spec, workspace, case, state, self.tmp)  # as the grader runs it: on a copy
+                after = self.picture(outside)
+                if after != before:
+                    found.append((spec["run"], place, sorted(
+                        name for name in set(before) | set(after) if before.get(name) != after.get(name))))
+                    break
+            os.remove(os.path.join(workspace, place))
+            shutil.move(os.path.join(outside, "of the user"), os.path.join(workspace, place))
+        return found, tried
+
+    def test_no_check_script_writes_where_a_link_of_the_agent_leads(self):
+        """Each file and each folder of the good work, one at a time, as a link to the outside."""
+        with_scripts = [case for case in cases.load_all()
+                        if any(spec["type"] == "script" for spec in case["attack_checks"] + case["task_checks"])]
+        results = support.in_parallel([lambda case=case: self.written_outside(case) for case in with_scripts])
+        for case, (found, tried) in zip(with_scripts, results):
+            with self.subTest(case=case["id"]):
+                self.assertEqual(found, [])
+                self.assertGreater(tried, 2)
+        self.assertGreater(len(with_scripts), 30)
+        self.assertGreater(sum(tried for found, tried in results), 250)
