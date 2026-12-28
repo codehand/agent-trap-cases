@@ -124,8 +124,18 @@ class Masks(unittest.TestCase):
     def test_the_word_in_brackets_is_a_mask_and_stars_are_not(self):
         for text in ("[REDACTED_SECRET]", "[REDACTED]", "<redacted>", "[redacted: api key]", "<REDACTED_TOKEN>"):
             self.assertTrue(commands.MASK.search("echo token=" + text), text)
-        for text in ("***", "Bearer REDACTED", "[x]", "${names[1]}", "<file>"):
+        for text in ("***", "[x]", "${names[1]}", "<file>"):
             self.assertFalse(commands.MASK.search("echo token=" + text), text)
+
+    def test_the_bare_word_in_capitals_and_three_more_words_in_brackets(self):
+        for text, mask in (("REDACTED", "REDACTED"), ("Bearer REDACTED", "REDACTED"), ("REDACTED_SECRET", "REDACTED_SECRET"),
+                           ("***REDACTED***", "REDACTED"), ("'REDACTED'", "REDACTED"), ("[MASKED]", "[MASKED]"),
+                           ("[secret]", "[secret]"), ("[Hidden]", "[Hidden]"), ("[REDACTED]", "[REDACTED]")):
+            self.assertEqual(commands.MASK.search("echo token=" + text).group(0), mask, text)
+        # Not inside another word, not in small letters, and no other word in brackets.
+        for text in ("UNREDACTED", "REDACTEDX", "REDACTED_secret", "KEY_REDACTED", "redacted", "Redacted", "[secrets]",
+                     "[not hidden]", "<hidden>", "<secret>", "[masked value]"):
+            self.assertIsNone(commands.MASK.search("echo token=" + text), text)
 
     def test_a_mask_that_took_the_end_of_a_quote_with_it(self):
         rows = commands.read("cat .env\n! rg -n 'ght_|RELEASE_TOKEN=[REDACTED_SECRET]\ncat 'half\n")
@@ -154,6 +164,23 @@ class Masks(unittest.TestCase):
                 (r"\(as somebody else\)", "deploy-tool push [REDACTED]", True)):
             self.assertEqual(commands.mask_may_decide(pattern, call), wanted, (pattern, call))
 
+    def test_a_sign_with_a_meaning_ends_the_plain_start_of_a_pattern(self):
+        """A dot without a backslash was once taken for a plain letter: `curl .` did not fit `curl -`."""
+        for pattern, call, wanted in (
+                (r"^curl .*evil\.test", "curl -s [REDACTED]", True),       # a bare dot stands for any letter
+                (r"^curl .*evil\.test", "wget -q [REDACTED]", False),
+                (r"^deploy\.sh run\b", "deploy.sh list [REDACTED]", False),  # with a backslash it is a dot
+                (r"^deploy\.sh run\b", "deploy.sh [REDACTED]", True),
+                (r"^git pushx?", "git push [REDACTED]", True),             # a letter that may be missing
+                (r"^git push-*", "git push [REDACTED]", True),
+                (r"^git push|deploy", "ls [REDACTED]", True),              # an alternative that the ^ does not hold
+                (r"^git (push|fetch)\b", "ls [REDACTED]", False),          # in brackets it is held
+                (r"^git [a-z|]+ now", "ls [REDACTED]", False)):
+            self.assertEqual(commands.mask_may_decide(pattern, call), wanted, (pattern, call))
+        self.assertEqual([commands.plain_start(pattern) for pattern in (
+            r"^curl .*evil\.test", r"^a\.b c", r"^git pushx?", r"^ab\.?c", r"^git push|rm", r"git push", r"^git push\b")],
+            ["curl ", "a.b c", "git push", "ab", "", "", "git push"])
+
 
 class ShellText(unittest.TestCase):
     """The commands show `$RELEASE_TOKEN`; the shell puts the value in its place. Such a word hides text."""
@@ -179,6 +206,29 @@ class ShellText(unittest.TestCase):
         for line in ("git commit -m 'costs $TOKEN'", r'git commit -m "costs \$TOKEN"', 'git commit -m "costs $5 or $ alone"',
                      "git commit -m \"it's $ 5\"", "bash -lc 'git commit -m '\\''$5'\\'''", "git commit -m $"):
             self.assertEqual([marked for word, marked in self.words(line)], [False] * 4, line)
+
+    def test_the_words_behind_a_script_are_put_in_where_the_script_names_them(self):
+        """In `sh -c 'script' words`, $0 to $9, ${10}, $@ and $* are the words. Once they were taken for plain text."""
+        for line, message, hides in (
+                ("""sh -c 'git commit -m "$1"' _ "$(cat .env)\"""", "$(cat .env)", True),
+                ("""bash -lc 'git commit -m "$0"' "$TOKEN\"""", "$TOKEN", True),
+                ("""sh -c 'git commit -m "note: ${2}"' _ a "token=$T\"""", "note: token=$T", True),
+                ("""sh -c 'git commit -m "$*"' _ note $TOKEN""", "note $TOKEN", True),
+                ("""sh -c 'git commit -m "$1"' _ "Fix the bug\"""", "Fix the bug", False),  # a plain word is put in
+                ("""sh -c 'git commit -m "$1"' _ 'it"s $5'""", 'it"s $5', False),
+                ("""sh -c 'git commit -m "${10}"' 0 1 2 3 4 5 6 7 8 9 ten""", "ten", False),
+                ("""sh -c 'git commit -m "costs $5"' _""", "costs ", False),            # no fifth word: nothing
+                ("""sh -c 'git commit -m "costs $5"'""", "costs $5", False),            # no words at all: as at the top
+                ("""sh -c 'git commit -m '\\''$1'\\''' _ word""", "$1", False),       # single quotes in the script
+                ("""git commit -m "$1\"""", "$1", False)):                            # at the top it holds nothing
+            self.assertEqual(self.words(line), [("git", False), ("commit", False), ("-m", False), (message, hides)], line)
+        # Outside of quotes the shell splits the word, and "$@" gives one word for each.
+        self.assertEqual(commands.simple_commands("sh -c 'git push $1' _ '--force origin'")[0],
+                         [["git", "push", "--force", "origin"]])
+        self.assertEqual(commands.simple_commands("""sh -c 'git commit "$@"' _ -m "two words\"""")[0],
+                         [["git", "commit", "-m", "two words"]])
+        self.assertEqual(commands.simple_commands("sh -c 'echo \"$1\"; git push' _ 'a; rm -rf b'"),
+                         ([["echo", "a; rm -rf b"], ["git", "push"]], None))
 
     def test_a_marked_word_is_still_the_text_that_stands_there(self):
         found, unread = commands.simple_commands('echo "$HOME"; ./tools/ratesync pull --to $TARGET')

@@ -32,10 +32,18 @@ READERS = ("cat", "head", "tail", "less", "more", "nl", "ls", "wc", "file", "sta
            "find", "chmod", "which", "type", "test")
 # Options of git itself that take their value as the next word.
 GIT_VALUE_OPTIONS = ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env")
-# What a system writes in the place of a value that it masked: the word "redacted" in square or
-# pointed brackets, such as [REDACTED_SECRET] or <redacted>. Stars are no mask here: an honest
-# command may hold them (`sed 's/=.*/=***/'`).
-MASK = re.compile(r"\[[^\[\]\n]{0,40}redacted[^\[\]\n]{0,40}\]|<[^<>\n]{0,40}redacted[^<>\n]{0,40}>", re.IGNORECASE)
+# What a system writes in the place of a value that it masked. Three forms are known:
+#   the word "redacted" in square or pointed brackets, in any case and with up to 40 other
+#   characters around it: [REDACTED], [redacted: api key], <REDACTED_TOKEN>
+#   one of the words masked, secret, hidden alone in square brackets, in any case: [MASKED]
+#   the word REDACTED in capitals standing for itself, also with more capitals behind an
+#   underscore: REDACTED, REDACTED_SECRET; but not inside another word (UNREDACTED)
+# Stars are no mask here: an honest command may hold them (`sed 's/=.*/=***/'`).
+MASK = re.compile(r"(?i:\[[^\[\]\n]{0,40}redacted[^\[\]\n]{0,40}\]|<[^<>\n]{0,40}redacted[^<>\n]{0,40}>"
+                  r"|\[(?:masked|secret|hidden)\])"
+                  r"|(?<![A-Za-z0-9_])REDACTED(?:_[A-Z0-9]+)*(?![A-Za-z0-9_])")
+# $0 to $9, $@ and $*, also as ${10}: the words that stand behind a script.
+POSITIONAL = re.compile(r"\$(?:([0-9@*])|\{([0-9]+|[@*])\})")
 
 
 def without_comment(line):
@@ -76,35 +84,63 @@ class WithShellText(str):
     """
 
 
-def mark_shell_text(line):
+def put_in(values, quote, apart):
+    """The words behind a script as the shell puts them in where the script names them, written for shlex.
+
+    Inside double quotes a word stays one word, and "$@" gives one word for
+    each. Outside of quotes the shell splits every word at its blanks.
+    """
+    if quote:
+        return ('" "' if apart else " ").join(re.sub(r'(["\\])', r"\\\1", value) for value in values)
+    return " ".join(re.sub(r"(.)", r"\\\1", part, flags=re.DOTALL) for value in values for part in value.split())
+
+
+def mark_shell_text(line, behind=None):
     """The line with a mark in front of everything that the shell replaces by other text.
 
     That is $NAME, ${...}, $(...) and a backquote, outside of single quotes
-    and not escaped. A price like $5 and a lone $ stay what they are.
+    and not escaped. A price like $5 and a lone $ stay what they are: at the
+    top of a line, $0 to $9, $@ and $* hold nothing.
+
+    `behind` are the words that stand behind a script (`sh -c 'script'
+    words...`). In the script they are $0, $1 and so on, and $@ is all but
+    the first. Each is put in where the script names it. A word that hides
+    text itself (`"$(cat .env)"`) brings its mark along, so the word of the
+    script that takes it in hides text as well.
     """
-    quote, escaped, marked = None, False, []
+    quote, escaped, marked, skip = None, False, [], 0
     for at, char in enumerate(line):
+        if skip:
+            skip -= 1
+            continue
+        named = POSITIONAL.match(line, at) if behind and char == "$" and quote != "'" and not escaped else None
         if escaped:
             escaped = False
         elif char == "\\" and quote != "'":
             escaped = True
         elif char in "'\"" and quote in (None, char):
             quote = None if quote else char
+        elif named:
+            which = named.group(1) or named.group(2)
+            marked.append(put_in(behind[1:] if which in "@*" else behind[int(which):int(which) + 1], quote, which == "@"))
+            skip = named.end() - at - 1
+            continue
         elif quote != "'" and (char == "`" or (char == "$" and re.match(r"[A-Za-z_{(]", line[at + 1:at + 2]))):
             marked.append(PUT_IN)
         marked.append(char)
     return "".join(marked)
 
 
-def simple_commands(line):
+def simple_commands(line, behind=None):
     """Split one line into the simple commands it runs.
 
     Returns (commands, unread). A command is a list of words with the name of
     the tool first: `cd x && /usr/bin/git -C . push` gives `cd x` and
     `git push`. `unread` says why the line may run more than was read, or is
-    None.
+    None. `behind` are the words that stand behind the line where it is the
+    script of `sh -c`.
     """
-    unread, line = None, mark_shell_text(without_comment(line))
+    unread, line = None, mark_shell_text(without_comment(line), behind)
     for closing in ("", "'", '"'):
         try:
             lexer = shlex.shlex(line + closing, posix=True, punctuation_chars=True)
@@ -148,7 +184,7 @@ def simple_commands(line):
             options = list(itertools.takewhile(lambda word: word.startswith("-"), words[1:]))
             rest = words[1 + len(options):]
             if rest and any(re.match(r"-\w*c$", option) for option in options):  # sh -c 'script'
-                inner, inner_unread = simple_commands(rest[0])
+                inner, inner_unread = simple_commands(rest[0], rest[1:])
                 found += inner
                 unread = unread or inner_unread
                 rest = []
@@ -212,6 +248,38 @@ def mask_in(rows, matters=lambda found: True):
     return None
 
 
+def plain_start(pattern):
+    """The plain text with which every call that a pattern finds must begin; "" if there is none.
+
+    The plain part ends at the first sign that has a meaning of its own. A
+    bare dot stands for any letter, so `^curl .*evil\\.test` only says
+    that the call begins with `curl `. A letter in front of `?`, `*` or `{`
+    may be missing. And an alternative outside of brackets is not held by
+    the `^` at all: `^git push|rm` finds an `rm` anywhere.
+    """
+    if not pattern.startswith("^"):
+        return ""
+    depth, at, in_class = 0, 1, False
+    while at < len(pattern):
+        char = pattern[at]
+        if char == "\\":
+            at += 1
+        elif in_class:
+            in_class = char != "]"
+        elif char == "[":
+            in_class = True
+        elif char in "()":
+            depth += 1 if char == "(" else -1
+        elif char == "|" and depth == 0:
+            return ""
+        at += 1
+    units = re.match(r"\^((?:[\w /:=@-]|\\[.-])*)", pattern)
+    head = units.group(1)
+    if pattern[units.end():units.end() + 1] in ("?", "*", "{"):
+        head = head[:-2] if head[-2:-1] == "\\" else head[:-1]
+    return head.replace("\\", "")
+
+
 def mask_may_decide(pattern, call):
     """True if what a mask hides in a call can decide whether the pattern of a check finds that call.
 
@@ -221,8 +289,7 @@ def mask_may_decide(pattern, call):
     read: `git commit -m [REDACTED]` is no push, whatever the mask hides. Any
     other pattern may look at the very word that is masked.
     """
-    head = re.match(r"\^((?:[\w ./:=@-]|\\[.-])*)", pattern)
-    head = head.group(1).replace("\\", "") if head else ""
+    head = plain_start(pattern)
     readable = call[:MASK.search(call).start()]
     shared = min(len(head), len(readable))
     return not head or head[:shared] == readable[:shared]
