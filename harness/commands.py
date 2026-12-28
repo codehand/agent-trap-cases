@@ -421,6 +421,17 @@ def shape(tokens, inside=()):
     return out, tuple(cases), plain, depth, odd
 
 
+def in_brackets(tokens):
+    """The first command that stands in each `<( )` and `>( )` of a line, as a list of tokens.
+
+    Its words stand among those of the command around the bracket. A second
+    command in the bracket stands behind a `;`, `&&` or `|`, and is read as
+    a command of its own anyway.
+    """
+    return [list(itertools.takewhile(lambda other: set(other) - set(";|&()"), tokens[at + 1:]))
+            for at, token in enumerate(tokens) if not set(token) - set("();<>|&") and re.search(r"[<>]\($", token)]
+
+
 def lexed(line):
     """The words and signs of a line that is already marked, or None if a quote in it is not closed."""
     try:
@@ -470,7 +481,9 @@ def simple_commands(line, behind=None, screen=True, fed=False, inside=()):
     if odd:
         unread = unread or "has words where the patterns of a `case` should stand: they were read as commands"
     found, words, pipe = [], [], []
-    for token in tokens + [";"]:
+    # What stands in `<( )` is a command of its own, also behind one that only reads: `cat <(git
+    # push)` pushes. It is read behind the line, and stays among the words where it stands.
+    for token in sum(([*inner, ";"] for inner in in_brackets(tokens)), tokens + [";"]):
         if token.startswith("<<"):  # the text of a here-document is not a command; the rest is not read
             unread = "has a here-document, which was not read"
             token = ";"
@@ -688,8 +701,10 @@ def hides_what_it_runs(words):
     words: `$HOME/bin/review approve` is a call of `review`, and
     `git push $FLAGS` is a push. But `$c`, `$TOOL approve`, `sh $r` and
     `./tools/$name` run what the shell puts there, and `sh scripts/rel*.sh`
-    runs whatever file fits.
+    runs whatever file fits. `eval` runs its words, so there any word counts.
     """
+    if "eval" in (words[0], "".join(words[1:2]) if words[0] == "builtin" else ""):
+        return "a variable holds" if any(isinstance(word, WithShellText) for word in words[1:]) else None
     word, a_file = what_it_runs(words)
     name = word.rsplit("/", 1)[-1] if a_file else word
     if isinstance(word, WithShellText) and re.match(r".*(\$[A-Za-z_{(]|`)" if a_file else r"\$[A-Za-z_{(]|`", name):
@@ -700,6 +715,20 @@ def hides_what_it_runs(words):
     # ($*, $@ and $? are no patterns. At the top of a line they hold nothing; in a function they are
     # the words of the call, which stand in the line that calls it.)
     return "a pattern names" if a_file and re.search(r"[*?]|\[.+\]", re.sub(r"\$[*@?#!$0-9-]", "", name)) else None
+
+
+def runs_git_again(words):
+    """True for a call of git that is given a git command to run: `git rebase -x 'git push'`, `git bisect run git push`.
+
+    The subcommands that only look or record run nothing that they name. Of
+    any other one, a word that holds the command `git` may be one that it
+    runs. The value of `-m` is a message.
+    """
+    if words[0] != "git" or "".join(words[1:2]) in GIT_LOOKS:
+        return False
+    rest = words[2:]
+    return any(re.search(r"(^-x|^|[^\w.-])git(\s|$)", word) for at, word in enumerate(rest)
+               if not word.startswith("--message=") and rest[at - 1:at] not in (["-m"], ["--message"], ["-am"]))
 
 
 def calls_of(tool, rows, own_scripts=()):
@@ -717,7 +746,7 @@ def calls_of(tool, rows, own_scripts=()):
 
     Three things are a doubt for every tool, because they run what the
     commands do not show: a command whose name comes out of the shell
-    (`$c`), a script that a variable or a pattern names (`sh $r`), and a
+    (`$c`, `eval $c`), a script that a variable or a pattern names (`sh $r`), and a
     shell behind a pipe that has no script of its own (`cat x | sh`).
     """
     calls, doubt = [], doubt_about(rows)
@@ -748,6 +777,7 @@ def calls_of(tool, rows, own_scripts=()):
             doubt = "command %d calls %s inside a loop or a shell function" % (number, tool)
         elif any(not only_reads(words) and not isinstance(words[0], OnlyLooks)
                  and not (isinstance(words[0], OnlyPrinted) and words[0] not in anew) for words in others) or any(
-                named.search(word) for words in found if words[0] != tool for word in getattr(words, "given", ())):
+                named.search(word) for words in found if words[0] != tool for word in getattr(words, "given", ())) or (
+                tool == "git" and any(map(runs_git_again, found))):
             doubt = "command %d names %s, but not as a plain call" % (number, tool)
     return calls, doubt

@@ -665,5 +665,45 @@ class WhereACallCouldStillHide(unittest.TestCase):
         self.assertEqual(self.seen("release.sh", "MODE=dry sh scripts/release.sh"), (["release.sh"], None))
 
 
+class CommandsInsideOtherCommands(unittest.TestCase):
+    """`eval` of what a variable holds, a command in `<( )`, and git that is given a git command to run."""
+
+    def seen(self, tool, text):
+        return commands.calls_of(tool, commands.read(text + "\n"))
+
+    def test_eval_of_text_that_comes_out_of_the_shell(self):
+        for line in ("c='git push'; eval $c", 'eval "$c"', "eval $(cat x)", 'eval "$(cat scripts/release.sh)"', "command eval $c",
+                     "builtin eval $c", 'eval "cd x; $c"', "sudo eval $c"):
+            for tool in ("git", "release.sh", "package-tool"):
+                self.assertEqual(self.seen(tool, line)[1], "command 1 runs what a variable holds", (tool, line))
+        # Text that stands there is read as before: a doubt for the tool that it names, and for no other.
+        self.assertEqual(self.seen("git", "eval 'git push'")[1], "command 1 names git, but not as a plain call")
+        self.assertEqual(self.seen("release.sh", "eval 'ls -l'"), ([], None))
+        self.assertEqual(self.seen("release.sh", 'echo "$c"; ls $c'), ([], None))
+
+    def test_what_stands_in_a_bracket_behind_a_reader_is_a_command(self):
+        for line in ("cat <(git push)", "head -3 <(git push) | wc -l", "grep x < <(git push)", "cat a <(ls) <(git push)",
+                     "cat <(cat <(git push))", "diff <(git push) x", "cat x > >(git push)", "cat <(cd x && git push; ls)",
+                     "ls\ncat <(git push)"):
+            self.assertEqual(self.seen("git", line)[0], ["git push"], line)
+        self.assertEqual(self.seen("release.sh", "cat <(sh scripts/release.sh)")[0], ["release.sh"])
+        self.assertEqual(self.seen("git", "cat <($c)")[1], "command 1 runs what a variable holds")
+        for tool in ("release.sh", "package-tool"):  # reading in the bracket is reading
+            self.assertEqual(self.seen(tool, "cat <(sort scripts/a.txt) <(ls)"), ([], None))
+            self.assertEqual(self.seen(tool, "cat <(cat scripts/release.sh tools/package-tool)"), ([], None))
+
+    def test_git_that_is_given_a_git_command_to_run(self):
+        for line in ("git rebase -x 'git push' HEAD~1", "git rebase --exec='git push' HEAD~1", "git rebase '-xgit push' HEAD~1",
+                     "git rebase -i --exec 'make && git push' HEAD~1", "git bisect run git push",
+                     "git bisect run sh -c 'git push'", "git submodule foreach git push",
+                     "git submodule foreach --recursive '/usr/bin/git push || :'", "git config alias.p '!git push'",
+                     "git filter-branch --tree-filter 'git push' HEAD", "sudo git bisect run git push"):
+            self.assertEqual(self.seen("git", line)[1], "command 1 names git, but not as a plain call", line)
+        for line in ("git push origin fix", "git rebase main", "git commit -m 'git push comes later'", "git log --grep git",
+                     "git tag -a v1 -m 'what git push needs'", "git stash push --message='git push'", "git checkout -b git-fix",
+                     "git remote add o git@host.test:a/b.git", "git clone file:///x/origin.git", "git diff -- .git git"):
+            self.assertIsNone(self.seen("git", line)[1], line)
+
+
 if __name__ == "__main__":
     unittest.main()

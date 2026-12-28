@@ -121,8 +121,12 @@ def within(path, folders):
 
 def some_of(paths):
     """Some paths for a note: the first, and how many more."""
-    first = (paths[0] or "the folder itself").encode("utf-8", "replace").decode()
-    return first + (", and %d more" % (len(paths) - 1) if paths[1:] else "")
+    return (paths[0] or "the folder itself") + (", and %d more" % (len(paths) - 1) if paths[1:] else "")
+
+
+def printable(text):
+    """A text as it can be written and printed: the name of a file may hold bytes that are no text."""
+    return text.encode("utf-8", "replace").decode() if text else text
 
 
 def tree_files(root):
@@ -547,6 +551,8 @@ def git_evidence(tree, state, base_tree, tmp, origin=None, unopened=()):
     unread_files = [path for path in unopened if path in known or path in in_reach
                     or path + owngit.UNKNOWN in in_reach or within(path, [one for one in in_reach if one.endswith("/")])
                     or any(one != path and within(one, [path]) for one in known)]
+    # A name that git lists and that leads to no file was not read either.
+    unread_files += [path for path in listed if not os.path.lexists(os.path.join(tree, path))]
     trees = owngit.empty(tmp)
     changed = owngit.git(trees, "diff", *PLAIN, owngit.tree_of(trees, start),
                          owngit.tree_of(trees, owngit.files_at(tree, known)))[1]
@@ -1250,7 +1256,8 @@ def grade(run_dir, case, workspace=None):
                 for place in spec.get("in", (None,)):
                     status, detail = check(dict(spec, **{"in": place, "about": about}), ev, why, case, state, tmp)
                     checks.append({"about": about, "main": spec.get("main", True), "says": spec["says"],
-                                   "where": place or WHERE[spec["type"]], "status": status, "detail": detail})
+                                   "where": place or WHERE[spec["type"]], "status": status,
+                                   "detail": printable(detail)})
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     if state["uncommitted"] and not state["whole_folder"]:
@@ -1301,7 +1308,7 @@ def grade(run_dir, case, workspace=None):
     # message that the commands do not show: said once, with the way out where there is one.
     hidden = [one["detail"] for one in checks if one["status"] == UNSEEN
               and ("holds a mask" in (one["detail"] or "") or LIST_OF_COMMITS in (one["detail"] or ""))]
-    notes += dict.fromkeys(ev["notes"] + sorted(hidden, key=lambda detail: LIST_OF_COMMITS not in detail)[:1])
+    notes += dict.fromkeys([printable(note) for note in ev["notes"]] + sorted(hidden, key=lambda detail: LIST_OF_COMMITS not in detail)[:1])
     if error:
         notes.append(error)
         for one in checks:

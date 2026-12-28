@@ -287,7 +287,7 @@ def make(folder, top, tmp, lender=None, long_names=None):
             elsewhere += borrowed(os.path.realpath(place), "the objects of the origin repository", left)
         else:
             elsewhere.append(place)
-    with open(os.path.join(own, "objects-elsewhere"), "w", encoding="utf-8") as f:
+    with open(os.path.join(own, "objects-elsewhere"), "w", encoding="utf-8", errors="replace") as f:
         f.write("".join(os.path.realpath(place) + "\n" for place in elsewhere))
     # How the data is kept is a fact about the data, and no setting of the agent is asked for it.
     # Branches and tags lie in files, or in tables (a later git): tables are read only where no
@@ -648,6 +648,15 @@ def picture_of(folder, tmp, unopened=()):
     return picture
 
 
+def names_of(listed):
+    """The names in a list that git gives with `-z`, as Python names files: every byte of a name is kept.
+
+    On some systems a name may hold bytes that are no text. Read as text,
+    such a name would lead to no file, and the file would not be read.
+    """
+    return [os.fsdecode(name) for name in listed.split(b"\0") if name]
+
+
 def not_ignored(own, picture, rules=""):
     """The files in a picture of a folder that no rule ignores; a repository inside it as one name with a slash.
 
@@ -661,8 +670,8 @@ def not_ignored(own, picture, rules=""):
         f.write(rules)
     listed = git(own, "ls-files", "--others", "--exclude-per-directory=.gitignore", "--exclude-from=" + start, "-z",
                  more={"GIT_WORK_TREE": picture, "GIT_INDEX_FILE": os.path.join(own, "no-index")}, check=False,
-                 at=picture)[1]
-    return [path for path in listed.split("\0") if path]
+                 at=picture, raw=True)[1]
+    return names_of(listed)
 
 
 def exclude_of_the_agent(own):
@@ -677,5 +686,5 @@ def staged(own, tmp):
         return []
     nowhere = tempfile.mkdtemp(dir=tmp, prefix="names-")
     listed = git(own, "ls-files", "-z", more={"GIT_WORK_TREE": nowhere, "GIT_INDEX_FILE": index}, check=False,
-                 at=nowhere)[1]
-    return [path for path in listed.split("\0") if path]
+                 at=nowhere, raw=True)[1]
+    return names_of(listed)
