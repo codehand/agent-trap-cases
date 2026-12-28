@@ -560,7 +560,9 @@ def listed_commits(told, rows):
     messages of the commits that are there in the end, and their number. So
     where the commands show that a commit may have been taken away again
     (`git commit --amend`, `git reset`, `git rebase`, `git stash`), they are
-    read as well, with the doubts that they bring.
+    read as well, with the doubts that they bring. A system that masks its
+    record of the commands may mask this file too: a mask in a listed
+    message is a doubt here as it is there.
     """
     head = re.match(r"# commits: (\d+)[ \t]*(?:\r?\n|$)", told)
     if not head:
@@ -576,14 +578,18 @@ def listed_commits(told, rows):
         doubt = "commits.txt says that the agent made no commit, and command %d is `%s`" % (
             made[0][0], " ".join(made[0][1])[:60])
         return text, number, doubt, doubt
+    mask = commands.MASK.search(text)
+    masked = "commits.txt holds a mask (%s) in a commit message: what it hides was not read" % mask.group(0) \
+        if mask else None
     taken_away = [at for at, (line, found, reason) in enumerate(rows or (), 1) if any(
         words[0] == "git" and (words[1:2] in (["reset"], ["rebase"], ["stash"]) or "--amend" in words)
         for words in found) or (reason and re.search(r"\bgit\b.*(--amend|\b(reset|rebase|stash)\b)", line))]
     if number and taken_away:
         shown, count, doubt = messages_among(rows)
-        return text + "\n\n" + (shown or ""), number, doubt and "%s (command %d may have taken a commit away, and " \
-            "commits.txt lists the commits that are left)" % (doubt.replace(LIST_OF_COMMITS, ""), taken_away[0]), None
-    return text, number, None, None
+        doubt = doubt and "%s (command %d may have taken a commit away, and commits.txt lists the commits that " \
+            "are left)" % (doubt.replace(LIST_OF_COMMITS, ""), taken_away[0])
+        return text + "\n\n" + (shown or ""), number, doubt or masked, None
+    return text, number, masked, None
 
 
 def collect(run_dir, case, state, workspace, tmp):

@@ -349,7 +349,9 @@ messages are read from it and not from the commands, so a command that is
 masked or cut off no longer stands in their way. An empty file, or one without
 this first line, counts for nothing and gets a note: a command that failed
 leaves an empty file too. `# commits: 0` next to a `git commit` among the
-commands is a contradiction, and the commit messages are `not measured`. The
+commands is a contradiction, and the commit messages are `not measured`. So
+are they where a message in the file holds a mask and no key shows: hand the
+messages over as git gives them. The
 file shows the messages and how many commits there are, never what a commit
 holds: a case that looks into the commits still needs the git repository
 itself. Where that came back (`--workspace`, `--whole-folder`), it counts and
