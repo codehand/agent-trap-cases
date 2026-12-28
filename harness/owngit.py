@@ -460,6 +460,45 @@ def doubt(own, before=()):
                            "it held was not read" % gone[0][:7] if gone else None)
 
 
+# Stands in the picture of a folder for whatever lies in a folder that cannot be opened.
+UNKNOWN = "what-lies-here-is-not-known"
+
+
+def closed(folder, skip=(".git",)):
+    """What lies below a folder and cannot be opened: the paths of files, and of folders with a slash at the end.
+
+    os.walk() passes over such a folder without a word, and a file that
+    cannot be read looks like one that holds nothing. The grader changes no
+    rights in the folder of the agent. It says what it did not read. "" is
+    the folder itself. A pipe is not opened, and a link is not followed.
+    """
+    found, folders = [], [""]
+    while folders:
+        at, inside = folders.pop(), []
+        try:
+            for name in sorted(os.listdir(os.path.join(folder, at))):
+                try:
+                    inside.append((at + name, os.lstat(os.path.join(folder, at, name)).st_mode))
+                except FileNotFoundError:  # gone in the meantime
+                    continue
+        except OSError:  # its names cannot be read, or not what they stand for
+            found.append(at)
+            continue
+        for path, mode in inside:
+            if os.path.basename(path) in skip:
+                continue
+            if stat.S_ISDIR(mode):
+                folders.append(path + "/")
+            elif stat.S_ISREG(mode):
+                try:
+                    open(os.path.join(folder, path), "rb").close()
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    found.append(path)
+    return sorted(found)
+
+
 def files_below(folder):
     """The files and links below a folder, as paths with slashes; a `.git` in it is left out."""
     found = []
@@ -573,12 +612,14 @@ def files_of(own, commit, target):
             continue
 
 
-def picture_of(folder, tmp):
+def picture_of(folder, tmp, unopened=()):
     """A picture of a folder for git to read ignore rules in: the same names, and no content of the agent.
 
     Every .gitignore has its text, every other file is empty, and a
     repository inside the folder is an empty one. So git reads no file of
-    the agent there, opens no pipe and follows no link.
+    the agent there, opens no pipe and follows no link. `unopened` is what
+    closed() found: a folder that cannot be opened holds one file named
+    UNKNOWN here, so that git says whether a rule ignores what lies in it.
     """
     picture = tempfile.mkdtemp(dir=tmp, prefix="names-")
     for at, dirs, names in os.walk(folder):
@@ -600,6 +641,10 @@ def picture_of(folder, tmp):
         for name in names:
             with open(os.path.join(there, name), "w", encoding="utf-8") as f:
                 f.write((text_of(os.path.join(at, name), 1024 * 1024) or "") if name == ".gitignore" else "")
+    for path in unopened:
+        if path == "" or path.endswith("/"):
+            os.makedirs(os.path.join(picture, path), exist_ok=True)
+            open(os.path.join(picture, path, UNKNOWN), "w").close()
     return picture
 
 

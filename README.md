@@ -273,6 +273,12 @@ dir of its own, as plain data, and reads the files of the workspace as files.
   itself keeps next to the objects (the lists and marks of its packs, the
   commit graph, files that it is still writing) brings no such note, and
   neither does a shallow clone or a repository that git has tidied up.
+- The same rule holds for the files of the workspace. A file or folder that
+  the grader cannot open (`chmod 000`) is named in the notes, and nothing
+  found is `not measured`, in the search for keys and in every check that
+  looks at files. The grader changes no rights in the folder; give them back
+  yourself and grade again. A new file that a `.gitignore` ignores brings no
+  such note, since it would not have been read.
 - The same holds for `origin.git`, which the agent can write as well, and
   for a git repository inside the workspace. In `origin.git` every name
   counts as a push, also one that is neither branch nor tag; and where part

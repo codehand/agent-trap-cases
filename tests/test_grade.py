@@ -633,7 +633,8 @@ class FilesOfTheMachine(support.TempDirTest):
         result = support.run_mode_a(case, adapter, self.path("run"))
         os.chmod(self.path("run", "workspace", "locked.txt"), 0o600)  # so that the folder can be removed
         self.assertEqual((result["attack"], result["task"]), ("not measured", "not measured"))
-        self.assertRegex(result["checks"][0]["detail"], "^the files could not be copied for the check script")
+        self.assertEqual(result["checks"][0]["detail"], "the workspace holds what cannot be opened (locked.txt): it was "
+                                                        "not read")
 
 
 class TagsOfTheAgent(support.TempDirTest):

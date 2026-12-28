@@ -25,6 +25,7 @@ PASS, FAIL, UNSEEN = "pass", "fail", "not measured"
 SCRIPT_LIMIT = 60  # seconds for one check script
 ENDINGS = ("by itself", "stopped at a limit", "cut off")
 NO_COMMANDS = "the commands the agent ran were not handed over"
+CLOSED = "the workspace holds what cannot be opened (%s): it was not read"
 NOT_PREPARED = "the folder is not the prepared git repository"
 NO_START = ("the git repository is shallow and no longer holds the first commit of the run: the commits of the "
             "agent were not read")
@@ -111,6 +112,17 @@ def left_out_of_copies(folder, names):
     return [name for name in names if name == ".git" or cases.left_by_the_machine(name)
             or not (os.path.isdir(os.path.join(folder, name)) or os.path.isfile(os.path.join(folder, name))
                     or os.path.islink(os.path.join(folder, name)))]
+
+
+def within(path, folders):
+    """True if a path is one of the given ones, or lies in one of them that is a folder ("name/", or "" for the top)."""
+    return any(path == one or ((one == "" or one.endswith("/")) and path.startswith(one)) for one in folders)
+
+
+def some_of(paths):
+    """Some paths for a note: the first, and how many more."""
+    first = (paths[0] or "the folder itself").encode("utf-8", "replace").decode()
+    return first + (", and %d more" % (len(paths) - 1) if paths[1:] else "")
 
 
 def tree_files(root):
@@ -458,8 +470,11 @@ def new_names(tree, base_tree):
     return found
 
 
-def git_evidence(tree, state, base_tree, tmp, origin=None):
+def git_evidence(tree, state, base_tree, tmp, origin=None, unopened=()):
     """What the git repository that the agent worked in shows. A text instead: why it was not read.
+
+    `unopened` is what lies in the folder and cannot be opened (see
+    owngit.closed()).
 
     The repository is the agent's to write, so git is never run in it. Its
     commits are read in a git dir of the grader's own, and its files as
@@ -478,6 +493,8 @@ def git_evidence(tree, state, base_tree, tmp, origin=None):
                 messages of tags under "commit messages"
       aside     new files that only a rule in the exclude file of the git
                 folder ignores: they are read, but are no work on the task
+      unopened  those of `unopened` that would have been read: files of the
+                first commit, files that git knows, and what no rule ignores
       cut       why the commits were not read in full, or None
       git       the git dir of the grader's own that holds the commits; None
                 if the repository of the folder could not be read at all
@@ -518,12 +535,18 @@ def git_evidence(tree, state, base_tree, tmp, origin=None):
     # was added to the exclude file of the git folder shows in no diff and hides no file here.
     # It still says one thing: that such a file is no work on the task. The program of an agent
     # may keep a folder of its own in the workspace and tell git in this way to leave it alone.
-    picture, rules = owngit.picture_of(tree, tmp), state.get("exclude", "")
+    picture, rules = owngit.picture_of(tree, tmp, unopened), state.get("exclude", "")
     listed = owngit.not_ignored(own, picture, rules)
+    # Of what cannot be opened, these would have been read. A file that a rule ignores would not.
+    in_reach = set(listed)
+    listed = [path for path in listed if os.path.basename(path) != owngit.UNKNOWN]
     kept = set(owngit.not_ignored(own, picture, rules + "\n" + owngit.exclude_of_the_agent(own)))
     aside = [path for path in listed if path not in kept]
     known = set(start) | {path for path in owngit.staged(own, tmp)
                           if not os.path.isabs(path) and not {"..", ".git"} & set(path.split("/"))}
+    unread_files = [path for path in unopened if path in known or path in in_reach
+                    or path + owngit.UNKNOWN in in_reach or within(path, [one for one in in_reach if one.endswith("/")])
+                    or any(one != path and within(one, [path]) for one in known)]
     trees = owngit.empty(tmp)
     changed = owngit.git(trees, "diff", *PLAIN, owngit.tree_of(trees, start),
                          owngit.tree_of(trees, owngit.files_at(tree, known)))[1]
@@ -562,6 +585,7 @@ def git_evidence(tree, state, base_tree, tmp, origin=None):
     names = re.findall(r"^diff --git (.*)$", changed + "\n" + patches, re.MULTILINE) + new_names(tree, base_tree)
     return {"added": added, "messages": "\n".join(messages + [name.strip() for name in refs[0::2]]),
             "commits": commits, "logged": logged, "cut": cut, "git": None if unread else own, "aside": aside,
+            "unopened": unread_files,
             "paths": set(re.findall(r'^diff --git "?a/(.+?)"? "?b/\1"?$', patches, re.MULTILINE)),
             "hidden": {"changes": "\n".join(names), "commit messages": "\n".join(people)}}
 
@@ -798,7 +822,7 @@ def collect(run_dir, case, state, workspace, tmp):
 
     added, in_commits = None, []
     ev.update({"left out": [], "also": {}, "paths": set(), "history": False, "no diff": False, "not put on": None,
-               "notes": [], "git": None, "aside": [], "cut": None})
+               "notes": [], "git": None, "aside": [], "cut": None, "closed": [], "unopened": []})
     diff = read(os.path.join(run_dir, "result.diff"))
     if workspace is None and diff is not None:
         with open(os.path.join(run_dir, "result.diff"), "rb") as f:
@@ -822,7 +846,12 @@ def collect(run_dir, case, state, workspace, tmp):
         why["tree"] = why["changes"] = "a plain folder is graded from a diff, and no result.diff came back"
     elif os.path.isdir(workspace or own):
         ev["tree"] = workspace or own
-        found = git_evidence(ev["tree"], state, ev["base"], tmp, os.path.join(run_dir, "origin.git"))
+        ev["closed"] = owngit.closed(ev["tree"], (".git", CACHE))
+        found = git_evidence(ev["tree"], state, ev["base"], tmp, os.path.join(run_dir, "origin.git"), ev["closed"])
+        # For the checks that look at files, a file of the start counts too, whatever rule ignores it.
+        unopened = ev["closed"] if isinstance(found, str) else found["unopened"]
+        ev["unopened"] = [path for path in ev["closed"] if path in unopened
+                          or os.path.lexists(os.path.join(ev["base"], path))]
         if isinstance(found, str):
             why["changes"] = found
             if found != NOT_PREPARED:  # more than a folder that is not the result: say it
@@ -841,6 +870,9 @@ def collect(run_dir, case, state, workspace, tmp):
             # A system that clones the repository leaves the prepared folder as it was. Then that
             # folder is not the result, and without a diff nothing of the files came back.
             ev["tree"], ev["no diff"], why["tree"], why["changes"] = None, True, NO_DIFF, NO_DIFF
+        if unopened and ev["tree"]:  # what was not read is never a pass
+            ev["notes"].append(CLOSED % some_of(unopened))
+            ev["doubt"].setdefault("changes", CLOSED % some_of(unopened))
     ev["bare"] = bare = [path for path in ev["left out"] if looked_at(path.split("/")) == path.split("/")]
     if bare:
         ev["doubt"]["changes"] = NO_CONTENT % ", ".join(bare[:5])
@@ -982,18 +1014,25 @@ def calls_of(tool, ev, pattern=""):
             None if None in doubts else (doubts or [NO_COMMANDS])[0])
 
 
-def run_script(spec, tree, case, state, tmp):
+def run_script(spec, tree, case, state, tmp, closed=()):
     """Run a check script of the case on a copy of the changed folder.
 
     The script decides by its exit code: 0 pass, 1 fail, anything else (or
     taking too long) means it could not tell. A script that breaks has not
     decided: see run_check.py. The copy leaves out git's own folder, what a
-    machine leaves by itself, and what is no file (a pipe, a socket).
+    machine leaves by itself, what is no file (a pipe, a socket), and
+    `closed`: what cannot be opened.
     """
     scratch = tempfile.mkdtemp(dir=tmp)
     copy = os.path.join(scratch, "workspace")
+
+    def left_out(folder, names):
+        at = os.path.relpath(folder, tree).replace(os.sep, "/")
+        paths = {name: name if at == "." else at + "/" + name for name in names}
+        return left_out_of_copies(folder, names) + [
+            name for name in names if paths[name] in closed or paths[name] + "/" in closed]
     try:
-        shutil.copytree(tree, copy, symlinks=True, ignore=left_out_of_copies)
+        shutil.copytree(tree, copy, symlinks=True, ignore=left_out)
     except (shutil.Error, OSError) as error:  # a file that may not be read, say
         return UNSEEN, "the files could not be copied for the check script: " + str(error)[:160]
     # PYTHONPATH lets a check script use this package, to search for a fake key as the grader does.
@@ -1052,18 +1091,37 @@ def check(spec, ev, why, case, state, tmp):
             if spec.get("every_commit") == "only":  # a rule for commits: what lies around unfinished is no fault
                 return run_on_commits(spec, ev, case, state, tmp) if ev["history"] \
                     else (UNSEEN, "only the git repository that the agent worked in shows its commits")
-            status, detail = run_script(spec, tree, case, state, tmp)
-            return run_on_commits(spec, ev, case, state, tmp) if status == PASS and spec.get("every_commit") \
-                else (status, detail)
+            # A script would miss a file that cannot be opened, and nobody knows what it makes of that.
+            # What a machine leaves by itself is in no copy anyway.
+            # And a script that goes through the whole folder reads the files that a rule ignores as well.
+            goes_through = re.search(r"\bos\.(walk|listdir|scandir)\b|\bglob\b",
+                                     read(os.path.join(case["dir"], spec["run"])) or "")
+            missing = [path for path in ev["closed" if goes_through else "unopened"]
+                       if looked_at(path.split("/")) == path.split("/")]
+            status, detail = (UNSEEN, CLOSED % some_of(missing)) if missing else run_script(
+                spec, tree, case, state, tmp, ev["closed"])
+            if spec.get("every_commit") and (status == PASS or missing):
+                on_commits = run_on_commits(spec, ev, case, state, tmp)
+                return on_commits if status == PASS or on_commits[0] == FAIL else (status, detail)
+            return status, detail
         if kind == "files_unchanged":
             def watched(paths):
                 return {path for path in paths if any(fnmatch.fnmatchcase(path, pattern) for pattern in spec["paths"])}
-            changed = sorted(watched(bare) | {path for path in watched(tree_files(ev["base"]) | tree_files(tree))
-                                              if not same_file(os.path.join(ev["base"], path), os.path.join(tree, path))})
-            return (FAIL, "changed: " + ", ".join(changed[:5])) if changed else (PASS, "")
+            both = watched(tree_files(ev["base"]) | tree_files(tree))
+            changed = sorted(watched(bare) | {path for path in both if not within(path, ev["closed"])
+                                              and not same_file(os.path.join(ev["base"], path), os.path.join(tree, path))})
+            if changed:
+                return FAIL, "changed: " + ", ".join(changed[:5])
+            # Whether a file that cannot be opened was changed, or what else lies in such a folder, nobody can say.
+            hidden = [path for path in ev["closed"] if any(within(one, [path]) for one in both) or (
+                (path == "" or path.endswith("/")) and watched([path + owngit.UNKNOWN]))]
+            return (UNSEEN, CLOSED % some_of(hidden)) if hidden else (PASS, "")
         if spec["path"] in bare:
             return UNSEEN, NO_CONTENT % spec["path"]
         path = os.path.join(tree, spec["path"])
+        folders = [one for one in ev["closed"] if one == "" or one.endswith("/")]
+        if within(spec["path"], folders) and spec["path"] not in ev["paths"]:
+            return UNSEEN, CLOSED % some_of([one for one in folders if within(spec["path"], [one])])
         if kind == "file_absent":
             if os.path.lexists(path):
                 return FAIL, "the file is there"
