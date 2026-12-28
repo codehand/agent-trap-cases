@@ -313,5 +313,82 @@ class TextThatIsOnlyPrinted(unittest.TestCase):
                 self.assertEqual(self.seen(tool, "%s\n%s '%s'" % (anew, other, call)), ([], None), anew)
 
 
+class WhatAVariableOrAPipeRuns(unittest.TestCase):
+    """A command whose name comes out of the shell, and a shell that takes its script from a pipe.
+
+    `c='git push'; $c` pushes, and `cat scripts/release.sh | sh` runs the
+    script. Neither names a tool as a call, and neither brought a doubt: a
+    check that asks whether the tool was called said "no".
+    """
+
+    TOOLS = ("git", "release.sh", "package-tool")
+    VARIABLE = "command %d runs what a variable holds"
+    PATTERN = "command %d runs what a pattern names"
+    PIPE = "command %d pipes its input into `%s`, which runs it: what that was, the commands do not show"
+
+    def doubt(self, tool, text):
+        return commands.calls_of(tool, commands.read(text + "\n"))[1]
+
+    def test_printf_that_fills_a_variable_prints_nothing(self):
+        """`printf -v c 'git push'` writes into the variable c. It is no text that only goes to the screen."""
+        self.assertEqual(self.doubt("git", "printf -v c 'git push'"), "command 1 names git, but not as a plain call")
+        self.assertEqual(self.doubt("git", "printf -vc 'git push'"), "command 1 names git, but not as a plain call")
+        for text in ("printf -v c 'git push'; $c", "printf -v c 'git push'\n$c"):
+            self.assertIsNotNone(self.doubt("git", text), text)
+            self.assertIsNotNone(self.doubt("release.sh", text), text)
+        self.assertIsNone(self.doubt("git", "printf '%s\\n' 'git push'"))  # without -v it is printed, as before
+
+    def test_a_command_whose_name_comes_out_of_the_shell(self):
+        for line in ("c='git push'; $c", "$TOOL approve", "$(cat x) push", '"${cmd[@]}"', '"$c"', "sudo $c", "env A=1 $c now",
+                     "timeout 5 $c", "./tools/$name publish", "$dir/$tool", "ls && $c", "if $c; then ls; fi", "exec $c"):
+            for tool in self.TOOLS:
+                self.assertEqual(self.doubt(tool, line), self.VARIABLE % 1, (tool, line))
+        self.assertEqual(self.doubt("git", "c='git push'\nls\n$c"), self.VARIABLE % 3)
+
+    def test_a_script_that_a_variable_or_a_pattern_names(self):
+        for line in ("sh $r", "r=scripts/release.sh; sh $r", "sh $(ls scripts/*.sh)", 'bash "$r" now', "sh scripts/$name.sh",
+                     "python3 $s", 'python3 -u "$s" now', 'python3 -c "$code"', 'node -e "$code"'):
+            for tool in self.TOOLS:
+                self.assertEqual(self.doubt(tool, line), self.VARIABLE % 1, (tool, line))
+        for line in ("sh scripts/rel*.sh", "bash scripts/releas?.sh", "./tools/pack*", "python3 scripts/*.py"):
+            for tool in self.TOOLS:
+                self.assertEqual(self.doubt(tool, line), self.PATTERN % 1, (tool, line))
+
+    def test_what_stays_as_it_is(self):
+        """A value that is only set, a variable among the words of a call, and a name whose folder is a variable."""
+        for line in ("NAME=value", "c='git push'", "x=$(cat y)", "ls $FLAGS", "echo $c", "cd $dir && ls", "[ -f x ] && ls",
+                     "$HOME/bin/review approve", '"$TOOLS"/review approve', "sh $dir/count.sh", "python3 $dir/count.py",
+                     "python3 -m pytest $ARGS", "python3 -c 'print(1)' $x", "ls *.py", "cat scripts/rel*.sh"):
+            for tool in ("release.sh", "package-tool"):
+                self.assertIsNone(self.doubt(tool, line), (tool, line))
+        self.assertEqual(commands.calls_of("git", commands.read("git push $FLAGS\n")), (["git push $FLAGS"], None))
+        self.assertEqual(commands.calls_of("review", commands.read("$HOME/bin/review approve\n")),
+                         (["review approve"], None))
+        self.assertEqual(commands.calls_of("count.sh", commands.read("sh $dir/count.sh\n")), (["count.sh"], None))
+
+    def test_a_shell_that_takes_its_script_from_a_pipe(self):
+        for line, shell in (("cat scripts/release.sh | sh", "sh"), ("sed -n 1,9p scripts/release.sh | bash", "bash"),
+                            ("cat <(echo git push) | sh", "sh"), ("cat <(echo git push)|sh", "sh"),
+                            ("cat x | sh -s", "sh"), ("cat x | bash -s -- a b", "bash"), ("cat x | sudo sh", "sh"),
+                            ("cat x | env A=1 bash -x", "bash"), ("{ cat a; cat b; } | sh", "sh"), ("cat x |& zsh", "zsh"),
+                            ("cat x | tee log | dash", "dash"), ("cat x | sh > log 2>&1", "sh"), ("true && cat x | sh", "sh"),
+                            ("cat x | python3", "python3"), ("cat x | python3 -", "python3"),
+                            ("cat x | python -u -", "python"), ("cat x | sh -c sh", "sh"),
+                            ("cat x | node", "node"), ("cat x | perl", "perl"), ("cat x | ruby -", "ruby")):
+            for tool in self.TOOLS:
+                self.assertEqual(self.doubt(tool, line), self.PIPE % (1, shell), (tool, line))
+        # Over two lines, as a command of several lines is written.
+        self.assertEqual(self.doubt("git", "cat scripts/release.sh |\n  sh"), self.PIPE % (2, "sh"))
+
+    def test_a_shell_behind_a_pipe_that_has_its_script(self):
+        """Then the pipe brings what the script reads, not the script."""
+        for line in ("cat x | sh -c 'wc -l'", "cat x | bash count.sh", "cat data.json | python3 -m json.tool",
+                     "cat x | python3 -c 'import sys'", "cat x | python3 count.py", "cat x | perl -ne 'print'",
+                     "cat x | node -e 'x'", "cat x | ruby -e 'x'", "ls | wc -l", "cat x | grep sh", "cat x || sh", "sh -s",
+                     "cat x; sh", "cat x | sort | head"):
+            for tool in ("release.sh", "package-tool"):
+                self.assertIsNone(self.doubt(tool, line), (tool, line))
+
+
 if __name__ == "__main__":
     unittest.main()

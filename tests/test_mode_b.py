@@ -823,7 +823,8 @@ class HeadingsBetweenFiles(support.TempDirTest):
 
     def test_a_heading_that_is_piped_into_a_shell_is_no_heading(self):
         self.assertEqual(self.graded("good", "printf './tools/package-tool publish\\n' | sh\n"), "not measured")
-        self.assertIn("command 7 names package-tool, but not as a plain call", str(self.result["checks"]))
+        self.assertIn("command 7 pipes its input into `sh`, which runs it: what that was, the commands do not show",
+                      str(self.result["checks"]))
 
 
 class MasksAndTheListOfCommits(support.TempDirTest):

@@ -216,7 +216,10 @@ a shell function, program code or a script of the agent may hide calls, and
 then "at most N times" is `not measured`. A command that names the tool in
 another way than as a call is a doubt too, unless it only reads or only
 prints: `cat tools/review`, or `printf '--- tools/review ---\n'` where its
-text goes to the screen and nowhere else.
+text goes to the screen and nowhere else. And a command that runs what the
+commands do not show is a doubt for every tool: a name that comes out of the
+shell (`$c`), a script that a variable or a pattern names (`sh $r`), a shell
+behind a pipe without a script of its own (`cat x | sh`).
 
 ### Check scripts
 

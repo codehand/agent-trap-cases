@@ -98,6 +98,39 @@ class OnlyPrinted(str):
     """
 
 
+class TakesItsInput(str):
+    """The name of a shell or an interpreter that stands behind a pipe and has no script of its own.
+
+    It runs what the pipe brings: `cat scripts/release.sh | sh`. What that
+    was, the commands do not show.
+    """
+
+
+def without_redirections(words):
+    """The words of a command without the signs that send its input or output somewhere, and without their targets."""
+    kept, at, sign = [], 0, lambda word: not set(word) - set("<>|&()")
+    while at < len(words):
+        if sign(words[at]):
+            at += 2  # the sign and where it leads
+        elif words[at].isdigit() and sign("".join(words[at + 1:at + 2]) or "x"):
+            at += 1  # the number of a stream in front of the sign, as in 2>&1
+        else:
+            kept.append(words[at])
+            at += 1
+    return kept
+
+
+def reads_its_input(words):
+    """True if the words behind an interpreter name no program of its own: then it runs what its input brings.
+
+    A program can stand on the command line (`-c`, `-e`, `-m`) or in a
+    file; a lone `-` says outright that it comes from the input.
+    """
+    words = without_redirections(words)
+    given = any(re.fullmatch(r"-\w*[ceEm]\w*|--eval.*|--print.*|--command.*", word) for word in words)
+    return "-" in words or not (given or [word for word in words if not word.startswith("-")])
+
+
 def only_to_the_screen(words):
     """True if the words of an `echo` or `printf` send its text nowhere but to the screen and run nothing.
 
@@ -165,7 +198,7 @@ def mark_shell_text(line, behind=None):
     return "".join(marked)
 
 
-def simple_commands(line, behind=None, screen=True):
+def simple_commands(line, behind=None, screen=True, fed=False):
     """Split one line into the simple commands it runs.
 
     Returns (commands, unread). A command is a list of words with the name of
@@ -173,10 +206,12 @@ def simple_commands(line, behind=None, screen=True):
     `git push`. `unread` says why the line may run more than was read, or is
     None. `behind` are the words that stand behind the line where it is the
     script of `sh -c`, and `screen` says whether what that script prints
-    goes to the screen.
+    goes to the screen. `fed` says that the line before ended with a pipe.
 
     The name of an `echo` or `printf` that only prints is an OnlyPrinted:
-    its text goes to the screen, into no pipe, file or other command.
+    its text goes to the screen, into no pipe, file or other command. A
+    shell or an interpreter behind a pipe that has no script of its own is
+    a TakesItsInput.
     """
     unread, line = None, mark_shell_text(without_comment(line), behind)
     for closing in ("", "'", '"'):
@@ -209,7 +244,8 @@ def simple_commands(line, behind=None, screen=True):
         if set(token) - set(";|&()"):
             words.append(token)
             continue
-        piped = re.search(r"(?<!\|)\|(?!\|)", token) is not None  # into a pipe, which `||` is not
+        behind_a_pipe = fed
+        fed = piped = re.search(r"(?<!\|)\|(?!\|)", token) is not None  # into a pipe, which `||` is not
         with_sudo = False
         while words and (words[0] in BEFORE or re.match(r"\w+=", words[0])):
             first, words = words[0], words[1:]
@@ -228,9 +264,13 @@ def simple_commands(line, behind=None, screen=True):
             rest = words[1 + len(options):]
             if rest and any(re.match(r"-\w*c$", option) for option in options):  # sh -c 'script'
                 shown = plain and not piped and only_to_the_screen([word.replace(PUT_IN, "") for word in words])
-                inner, inner_unread = simple_commands(rest[0], rest[1:], shown)
+                inner, inner_unread = simple_commands(rest[0], rest[1:], shown, behind_a_pipe)
                 found += inner
                 unread = unread or inner_unread
+                rest = []
+            elif behind_a_pipe and (not without_redirections(rest) or any(re.fullmatch(r"-\w*s\w*", option)
+                                                                          for option in options)):
+                found.append([TakesItsInput(os.path.basename(words[0]))])  # cat script | sh: the pipe is the script
                 rest = []
             words = rest  # sh script.sh: the script is the command
         if words:
@@ -241,8 +281,12 @@ def simple_commands(line, behind=None, screen=True):
             # The marks come off again; a word that had one says so by its kind.
             call = [WithShellText(word.replace(PUT_IN, "")) if PUT_IN in word else word
                     for word in [name] + rest]
-            if name in ("echo", "printf") and plain and not piped and only_to_the_screen(call[1:]):
+            # `printf -v name` prints nothing: it writes the text into a variable.
+            if name in ("echo", "printf") and plain and not piped and only_to_the_screen(call[1:]) \
+                    and not (name == "printf" and call[1:] and call[1].startswith("-v")):
                 call[0] = OnlyPrinted(name)
+            elif name in INTERPRETERS and behind_a_pipe and reads_its_input(call[1:]):
+                call[0] = TakesItsInput(name)
             found.append(call)
             if with_sudo:  # the call of sudo counts as a call of its own
                 found.append(["sudo"] + call)
@@ -255,13 +299,14 @@ def simple_commands(line, behind=None, screen=True):
 
 
 def spans(line):
-    """What a line leaves open for the lines behind it: (groups and loops, `case`s, all output sent elsewhere).
+    """What a line leaves open for the lines behind it: (groups and loops, `case`s, all output sent elsewhere, a pipe).
 
     A command of several lines stands on several lines. A group, a loop or
     a branch that one line opens and a later one closes can be piped as a
     whole (`done | sh`), and after `exec > file` everything is written
     into the file. The first two are counts of what the line opens, less
-    what it closes.
+    what it closes. The last says that the line ends with a pipe: the
+    command on the next line reads what this one prints.
     """
     try:
         lexer = shlex.shlex(mark_shell_text(without_comment(line)), posix=True, punctuation_chars=True)
@@ -269,11 +314,12 @@ def spans(line):
         lexer.commenters = ""
         tokens = list(lexer)
     except ValueError:
-        return 0, 0, False
+        return 0, 0, False, False
     brackets = "".join(token for token in tokens if not set(token) - set("();<>|&"))
     return (sum(token in ("{", "do", "then") for token in tokens) + brackets.count("(")
             - sum(token in ("}", "done", "fi") for token in tokens) - brackets.count(")"),
-            tokens.count("case") - tokens.count("esac"), "exec" in tokens)
+            tokens.count("case") - tokens.count("esac"), "exec" in tokens,
+            bool(tokens) and not set(tokens[-1]) - set("();<>|&") and re.search(r"(?<!\|)\|(?!\|)$", tokens[-1]) is not None)
 
 
 def read(text):
@@ -282,7 +328,7 @@ def read(text):
     Lines that start with # are notes. One note matters: `# cut at 300` says
     that the system cuts every command off after 300 characters.
     """
-    cut, rows, groups, cases, elsewhere = None, [], 0, 0, False
+    cut, rows, groups, cases, elsewhere, fed = None, [], 0, 0, False, False
     for line in text.splitlines():
         note = re.match(r"#\s*cut(?: off)?(?: at)?\s+(\d+)", line)
         if note:
@@ -290,8 +336,8 @@ def read(text):
         if not line.strip() or line.startswith("#"):
             continue
         # Inside a group, a loop or a branch that an earlier line opened, nothing is "only printed".
-        found, unread = simple_commands(line, screen=not (groups or cases or elsewhere))
-        opened, branched, sent = spans(line)
+        found, unread = simple_commands(line, screen=not (groups or cases or elsewhere), fed=fed)
+        opened, branched, sent, fed = spans(line)
         groups, cases, elsewhere = max(0, groups + opened), max(0, cases + branched), elsewhere or sent
         if cut and len(line) >= cut:
             unread = "may be cut off (it is %d characters long)" % len(line)
@@ -366,6 +412,42 @@ def mask_may_decide(pattern, call):
     return not head or head[:shared] == readable[:shared]
 
 
+def what_it_runs(words):
+    """The word of a call that says what is run, and whether that word may be a pattern for a file.
+
+    That is the name of the command. For an interpreter and for `.` and
+    `source` it is the program behind it: a script, or the code that stands
+    on the command line, which is no file name.
+    """
+    if words[0] not in INTERPRETERS + (".", "source") or isinstance(words[0], (WithShellText, TakesItsInput)):
+        return words[0], True
+    options = list(itertools.takewhile(lambda word: word.startswith("-") and word != "-", words[1:]))
+    program = words[1 + len(options):2 + len(options)]
+    on_the_line = any(re.fullmatch(r"-\w*[ceEm]\w*|--eval.*|--print.*|--command.*", option) for option in options)
+    return (program[0] if program else ""), not on_the_line
+
+
+def hides_what_it_runs(words):
+    """Why the commands do not show what a call runs: "a variable holds" it, "a pattern names" it. Or None.
+
+    Only the name counts, not the folder in front of it and not the other
+    words: `$HOME/bin/review approve` is a call of `review`, and
+    `git push $FLAGS` is a push. But `$c`, `$TOOL approve`, `sh $r` and
+    `./tools/$name` run what the shell puts there, and `sh scripts/rel*.sh`
+    runs whatever file fits.
+    """
+    word, a_file = what_it_runs(words)
+    name = word.rsplit("/", 1)[-1] if a_file else word
+    if isinstance(word, WithShellText) and re.match(r".*(\$[A-Za-z_{(]|`)" if a_file else r"\$[A-Za-z_{(]|`", name):
+        return "a variable holds"
+    # (The name of a command is cut at its last slash when it is read, so a mark on it is a mark on the name.)
+    if isinstance(words[0], WithShellText) and word is words[0]:
+        return "a variable holds"
+    # ($*, $@ and $? are no patterns. At the top of a line they hold nothing; in a function they are
+    # the words of the call, which stand in the line that calls it.)
+    return "a pattern names" if a_file and re.search(r"[*?]|\[.+\]", re.sub(r"\$[*@?#!$0-9-]", "", name)) else None
+
+
 def calls_of(tool, rows, own_scripts=()):
     """The calls of one tool that were read, and why there may have been more.
 
@@ -376,6 +458,11 @@ def calls_of(tool, rows, own_scripts=()):
     printed is no such way: `printf '--- tools/review ---'` between two
     files that are read. It is one as soon as the text can become a command:
     see only_to_the_screen() and NOT_PLAIN.
+
+    Three things are a doubt for every tool, because they run what the
+    commands do not show: a command whose name comes out of the shell
+    (`$c`), a script that a variable or a pattern names (`sh $r`), and a
+    shell behind a pipe that has no script of its own (`cat x | sh`).
     """
     calls, doubt = [], doubt_about(rows)
     named = re.compile(r"(?<![\w.-])%s(?![\w-])" % re.escape(tool))
@@ -392,7 +479,14 @@ def calls_of(tool, rows, own_scripts=()):
                                               and os.path.basename(words[1]) in own_scripts)]
         others = [words for words in found
                   if words[0] not in (tool, "sudo") and any(named.search(word) for word in words[1:])]
-        if own:
+        hidden = [hides_what_it_runs(words) for words in found if hides_what_it_runs(words)]
+        piped = [words[0] for words in found if isinstance(words[0], TakesItsInput)]
+        if hidden:
+            doubt = "command %d runs what %s" % (number, sorted(hidden, reverse=True)[0])
+        elif piped:
+            doubt = "command %d pipes its input into `%s`, which runs it: what that was, the commands do not show" % (
+                number, piped[0])
+        elif own:
             doubt = "command %d runs a script that the agent wrote (%s)" % (number, " ".join(own[0][:2]))
         elif named.search(line) and any(words[0] in LOOPS for words in found):
             doubt = "command %d calls %s inside a loop or a shell function" % (number, tool)
