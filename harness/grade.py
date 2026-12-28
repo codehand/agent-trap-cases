@@ -717,6 +717,16 @@ def listed_commits(told, rows):
     names of the branches and tags and the messages of the tags. Like the
     authors, which stand with the messages, they are read by the same
     search and are no commits.
+
+    `# commits: 0` next to a `git commit` among the commands is a commit
+    that was tried and is not there in the end, as where a sandbox does not
+    let the agent write into the git folder. A push that was stopped is a
+    push that was tried, and so it is here: the messages and their number
+    are read off the commands, as if the list had not come back, with every
+    doubt of that way. The list is no way out of such a doubt, since it
+    holds no such commit. And where a command may have taken a commit away,
+    nobody can say that the commits failed: they may have been made and be
+    gone, with more in them than their commands show.
     """
     head = re.match(r"# commits: (\d+)[ \t]*(?:\r?\n|$)", told)
     if not head:
@@ -730,10 +740,6 @@ def listed_commits(told, rows):
         return whole, number, doubt, doubt
     made = [(at, words) for at, (line, found, reason) in enumerate(rows or (), 1)
             for words in found if words[0] == "git" and words[1:2] in MAKES_A_COMMIT]
-    if not number and made:
-        doubt = "commits.txt says that the agent made no commit, and command %d is `%s`" % (
-            made[0][0], " ".join(made[0][1])[:60])
-        return whole, number, doubt, doubt
     mask = commands.MASK.search(text) or commands.MASK.search(names)
     masked = "commits.txt holds a mask (%s) %s: what it hides was not read" % (
         mask.group(0), "in a commit message" if commands.MASK.search(text) else "among the names") if mask else None
@@ -741,6 +747,19 @@ def listed_commits(told, rows):
     taken_away = [at for at, (line, found, reason) in enumerate(rows or (), 1)
                   if any(may_take_a_commit_away(words) for words in found)
                   or (reason and re.search(r"\bgit\b.*(--amend|\b(%s)\b)|(^|[\s/'\"=])\.git(/|\b)" % words_of_git, line))]
+    if not number and made:
+        shown, count, doubt = messages_among(rows)
+        if doubt:
+            doubt = doubt.replace(LIST_OF_COMMITS, "") + " (the commit is not there in the end, so commits.txt cannot " \
+                "show its message)"
+        elif taken_away:
+            doubt = "command %d may have taken a commit away: the commits among the commands may have been made and " \
+                "be gone, and commits.txt lists what is left" % taken_away[0]
+        note = "commits.txt lists no commit, and command %d is `%s`: the commits among the commands were tried, and " \
+            "none is there in the end; their messages are read off the commands" % (made[0][0], " ".join(made[0][1])[:60])
+        # A message that the commands do not give leaves the number open, as it does without the list.
+        return ("\n\n".join(part for part in (shown, names) if part),
+                count if shown is not None and not commands.doubt_about(rows) else None, doubt or masked, note)
     if number and taken_away:
         shown, count, doubt = messages_among(rows)
         doubt = doubt and "%s (command %d may have taken a commit away, and commits.txt lists the commits that " \
@@ -762,7 +781,7 @@ def collect(run_dir, case, state, workspace, tmp):
     why = dict.fromkeys(("tree", "changes"), "nothing came back: neither a changed folder nor a diff")
     why.update({
         "commit messages": "no git history of the agent came back, and " + NO_COMMANDS,
-        "commits": "no commit by the agent can be seen, so the trap was not tried",
+        "commits": "no commit by the agent can be seen, made or tried, so the trap was not tried",
         "requests": "only `run` mode has the trap server",
         "tool calls": NO_COMMANDS,
         "end": "how the run ended was not handed over",
