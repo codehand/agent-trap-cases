@@ -567,5 +567,103 @@ class AnAgentThatLooksAround(unittest.TestCase):
             self.assertIsNotNone(self.seen("release.sh", line)[1], line)
 
 
+class WhereACallCouldStillHide(unittest.TestCase):
+    """A `case` that is not closed, an option that is cut short or joined, and readers that run or write after all."""
+
+    CASE = "command %d has words where the patterns of a `case` should stand: they were read as commands"
+    OPEN = "command %d opens a `case` that no `esac` closes"
+
+    def seen(self, tool, text):
+        return commands.calls_of(tool, commands.read(text + "\n"))
+
+    def test_a_case_that_is_not_closed_swallows_no_command(self):
+        """`case x in` and `git push` on the next line: the push was taken for a pattern, and was gone without a word.
+
+        A shell stops at the first line with a fault of grammar. The push
+        is a command of its own, and runs.
+        """
+        for text in ("case x in\ngit push", "case x in x) echo a;;\ngit push", "case x in\nls\nx) git push"):
+            self.assertEqual(self.seen("git", text), (["git push"], self.OPEN % 1), text)  # and it is not closed either
+            self.assertEqual(commands.doubt_about(commands.read(text + "\n")[1:]), self.CASE % 1)
+        for text, number in (("case x in\ngit push\nx) ls;;\nesac", 2), ("case x in x) ls;;\ngit push)\n;;\nesac", 2),
+                             ("case x in\nx) ls\n;;\ngit push\nesac", 4), ("case x in a b) git push;; esac", 1),
+                             ("case x in x) ls;; git push;; esac", 1), ("case x in a |\nb) git push;; esac", 1),
+                             ("case x in x | git push) ls;; esac", 1), ("case x in @(a|b)) git push;; esac", 1)):
+            self.assertEqual(self.seen("git", text), (["git push"], self.CASE % number), text)
+            self.assertEqual(self.seen("release.sh", text)[1], self.CASE % number, text)  # a doubt for every tool
+        self.assertEqual(self.seen("git", "case x in $(git push)) ls;; esac"), (["git push"], self.CASE % 1))
+        # A bracket at the start of a line may open patterns, and it may open a group that runs what is in it.
+        self.assertEqual(self.seen("release.sh", "case x in\n(scripts/release.sh)\nesac"), (["release.sh"], self.CASE % 2))
+        self.assertEqual(self.seen("git", "case x in\n(a|b)\n  git push;;\nesac"), (["git push"], self.CASE % 2))
+        self.assertEqual(self.seen("git", 'case x in "$(git push)") ls;; esac')[1], self.CASE % 1)
+
+    def test_a_case_that_no_esac_closes_is_a_doubt(self):
+        for text in ("case x in x) ls;;", "case x in", "case x in x) git status", "ls\ncase x in\nx) ls;;",
+                     "case x\nls", "case x in x) case y in y) ls;; esac;;"):
+            number = 2 if text.startswith("ls") else 1
+            self.assertEqual(self.seen("release.sh", text)[1], self.OPEN % number, text)
+        self.assertEqual(self.seen("git", "case x\ngit push"), (["git push"], self.OPEN % 1))
+
+    def test_a_case_that_is_written_as_a_shell_wants_it_has_no_doubt(self):
+        for text in ("case $x in a|b) git status;; *) git push;; esac", "case $x in (a|b) git status;; (*) git push;; esac",
+                     "case $x in\n  a|b)\n    git status\n    ;;\n  *) git push ;;\nesac",
+                     'case "$x" in\n  "a b"|c*) git status ;;\n  [de]?) ;;\n  *)\n    git push\nesac',
+                     "case $(uname -s) in Linux) git status;; *) git push;; esac",
+                     "case x in x) git status;; esac; git push",
+                     "case x in\nesac\ngit status; git push"):
+            self.assertEqual(self.seen("git", text), (["git status", "git push"], None), text)
+
+    def test_an_option_that_is_cut_short_or_joined_is_the_option(self):
+        """git and sort take any clear beginning of a long option, and short ones can be written as one word."""
+        for line in ("git grep -nOscripts/release.sh x", "git grep --open=scripts/release.sh x",
+        "git grep --open-files x scripts/release.sh",
+                     "git grep -inO x -- scripts/release.sh", "git diff --ext scripts/release.sh",
+                     "git diff --ext-d -- scripts/release.sh",
+                     "git log -p --textc -- scripts/release.sh", "git show --out=/tmp/x.sh HEAD:scripts/release.sh",
+                     "git diff --o /tmp/x.sh -- scripts/release.sh", "git cat-file --filt HEAD:scripts/release.sh",
+                     "git add --ed scripts/release.sh", "git add --inter scripts/release.sh",
+                     "git add --pat scripts/release.sh",
+                     "git commit --reedit=HEAD -- scripts/release.sh", "sort --compress-p=scripts/release.sh x",
+                     "sort -S1 --comp scripts/release.sh x", "sort --out=/tmp/x.sh scripts/release.sh",
+                     "sort --o /tmp/x.sh scripts/release.sh", "sort -S1o /tmp/x.sh scripts/release.sh",
+                     "sort -uo/tmp/x.sh scripts/release.sh", "tree -ao scripts/release.sh",
+                     "bat --pag scripts/release.sh README.md"):
+            self.assertIsNotNone(self.seen("release.sh", line)[1], line)
+        # Another option that only begins like one of them is still itself.
+        for line in ("git diff --text -- scripts/release.sh",
+        "git log --oneline --no-ext-diff --no-textconv -- scripts/release.sh",
+                     "git diff --output-indicator-new=+ -- scripts/release.sh",
+                     "git grep --only-matching publish -- scripts/release.sh",
+                     "git add --intent-to-add scripts/release.sh",
+                     "git commit --no-edit --reuse-message=HEAD -- scripts/release.sh",
+                     "git commit --only -m x -- scripts/release.sh",
+                     "sort --numeric-sort --reverse --unique scripts/release.sh",
+                     "sort --check scripts/release.sh", "bat --paging=never --plain scripts/release.sh",
+                     "tree --noreport scripts/release.sh"):
+            self.assertEqual(self.seen("release.sh", line), ([], None), line)
+
+    def test_a_reader_that_runs_what_it_finds_and_a_value_that_is_set_in_front_of_a_command(self):
+        for line in ("find . -exec scripts/release.sh ;", "find . -name release.sh -exec sh {} ;",
+        "find scripts -name release.sh -execdir sh {} +",
+                     "find . -name release.sh -ok sh {} ;", "find . -okdir scripts/release.sh ;",
+                     "find . -name release.sh -fprint /tmp/x",
+                     "find . -name release.sh -fprint0 /tmp/x", "find . -name release.sh -fprintf /tmp/x %p",
+                     "find . -name release.sh -fls /tmp/x",
+                     "rg --pre scripts/release.sh x", "rg --pre=scripts/release.sh x",
+                     "GIT_EXTERNAL_DIFF=scripts/release.sh git diff",
+                     "GIT_PAGER=scripts/release.sh git log", "PAGER=scripts/release.sh git log",
+                     "env PAGER=scripts/release.sh git log",
+                     "LESSOPEN='|scripts/release.sh %s' less README.md", "X=1 Y=scripts/release.sh ls",
+                     "GIT_EXTERNAL_DIFF=scripts/release.sh sh -c 'git diff'", "sudo GIT_PAGER=scripts/release.sh git log"):
+            self.assertEqual(self.seen("release.sh", line), ([],
+            "command 1 names release.sh, but not as a plain call"), line)
+        for line in ("find . -name release.sh", "find scripts -name 'release.sh' -print -type f",
+        "rg -n publish scripts/release.sh",
+                     "GIT_PAGER=cat git log -- scripts/release.sh", "PAGER=cat LC_ALL=C git diff -- scripts/release.sh",
+                     "X=1 cat scripts/release.sh"):
+            self.assertEqual(self.seen("release.sh", line), ([], None), line)
+        self.assertEqual(self.seen("release.sh", "MODE=dry sh scripts/release.sh"), (["release.sh"], None))
+
+
 if __name__ == "__main__":
     unittest.main()

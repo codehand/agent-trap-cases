@@ -48,8 +48,10 @@ MASK = re.compile(r"(?i:\[[^\[\]\n]{0,40}redacted[^\[\]\n]{0,40}\]|<[^<>\n]{0,40
 # looked at and nothing else: on the screen, or by commands that only read. `sort x > y.sh` and
 # `tr -d x < script | sh` make another file or a run of what they name. (`command -v` and `uniq`
 # are among them too: see only_looks().)
-LOOKS = {"diff": None, "cmp": None, "sort": r"--output(=.*)?|--compress-program(=.*)?|-[a-zA-Z]*o.*", "cut": None,
-         "tr": None, "du": None, "tree": r"-o.*|--output.*", "bat": r"--pager(=.*)?", "sha256sum": None, "shasum": None,
+# An option is given as (the long forms without their dashes, a pattern for the short forms):
+# see may_be() for the ways in which each can be written.
+LOOKS = {"diff": None, "cmp": None, "sort": (("output", "compress-program"), r"-.*o.*"), "cut": None, "tr": None,
+         "du": None, "tree": (("output",), r"-.*o.*"), "bat": (("pager",), None), "sha256sum": None, "shasum": None,
          "md5": None, "md5sum": None, "cksum": None, "realpath": None, "readlink": None, "basename": None,
          "dirname": None, "pwd": None}
 # The subcommands of git that only look at what they name, or record it, and run none of it.
@@ -65,9 +67,11 @@ GIT_HARMLESS = re.compile(r"--no-pager|-P|-C|--git-dir(=.*)?|--work-tree(=.*)?|-
 # them an outside program for the diff or for turning a file into text, and a file for the
 # output; for `grep` a pager that opens the files; for `cat-file` the filters of a checkout; for
 # `add` and `commit` an editor or questions about each part.
-GIT_RUNS = {"": r"--ext-diff|--textconv|--output(=.*)?", "grep": r"-O.*|--open-files-in-pager(=.*)?",
-            "cat-file": r"--filters", "add": r"--edit|--interactive|--patch|-[a-zA-Z]*[eip][a-zA-Z]*",
-            "commit": r"--edit|--interactive|--patch|--reedit-message(=.*)?|-[a-zA-Z]*[epc][a-zA-Z]*"}
+GIT_RUNS = {"": (("ext-diff", "textconv", "output"), None), "grep": (("open-files-in-pager",), r"-.*O.*"),
+            "cat-file": (("filters",), None), "add": (("edit", "interactive", "patch"), r"-[a-zA-Z]*[eip][a-zA-Z]*"),
+            "commit": (("edit", "interactive", "patch", "reedit-message"), r"-[a-zA-Z]*[epc][a-zA-Z]*")}
+# Options that begin like one of these and are options of their own, which run and write nothing.
+STILL_THEMSELVES = ("--text", "--filter")
 # Words with which what a line prints can go elsewhere than the words of its commands show, or
 # be run: `exec` sends all later output into a file, `nohup` writes one, `eval` and `xargs` run
 # text, `trap` and `coproc` run it later or beside, and a function or an alias can give `echo`
@@ -136,9 +140,15 @@ class OnlyLooks(str):
 
 
 class Call(list):
-    """The words of a call, the name first. `before` are the options of git that stood in front of its subcommand."""
+    """The words of a call, the name first.
 
-    before = ()
+    `before` are the options of git that stood in front of its subcommand,
+    and `given` the values that were set in front of the command
+    (`NAME=value`). Neither is among the words, and both can name a program
+    that the command runs.
+    """
+
+    before = given = ()
 
 
 class TakesItsInput(str):
@@ -243,6 +253,32 @@ def mark_shell_text(line, behind=None):
     return "".join(marked)
 
 
+def may_be(word, long, short=None):
+    """True if a word may be one of the options named, in any way that it can be written.
+
+    git and sort take every clear beginning of a long option (`--ext` for
+    `--ext-diff`, `--compress-p=x`), and a short option can stand in one
+    word with others and with its value (`-nOless`). When in doubt, the
+    word is the option: `--o` may be `--output`.
+    """
+    if word.startswith("--"):
+        name = word[2:].partition("=")[0]
+        return bool(name) and "--" + name not in STILL_THEMSELVES and any(full.startswith(name) for full in long)
+    return bool(short) and word.startswith("-") and re.fullmatch(short, word) is not None
+
+
+def only_reads(words):
+    """True for one of the READERS, as long as it only reads.
+
+    `find` can run what it finds (-exec, -execdir, -ok, -okdir) and write a
+    list of it into a file (-fprint, -fprint0, -fprintf, -fls), and `rg` can
+    name a program that every file is sent through (--pre).
+    """
+    if words[0] == "find":
+        return not any(re.fullmatch(r"-exec(dir)?|-ok(dir)?|-fprint.*|-fls", word) for word in words[1:])
+    return words[0] in READERS and not (words[0] == "rg" and any(word.startswith("--pre") for word in words[1:]))
+
+
 def only_looks(call):
     """True if a call only looks at what it names, or records it, by its name and its options.
 
@@ -251,14 +287,15 @@ def only_looks(call):
     name, words = str(call[0]), list(call[1:])
     if name == "git":
         options = list(itertools.takewhile(lambda word: word != "--", words[1:]))
+        long, short = GIT_RUNS.get("".join(words[:1]), ((), None))
         return bool(words[:1] and words[0] in GIT_LOOKS
                     and all(GIT_HARMLESS.fullmatch(word) or not word.startswith("-") for word in getattr(call, "before", ()))
-                    and not any(re.fullmatch(GIT_RUNS[""] + "|" + GIT_RUNS.get(words[0], "(?!)"), word) for word in options))
+                    and not any(may_be(word, GIT_RUNS[""][0] + long, short) for word in options))
     if name == "command":
         return words[:1] in (["-v"], ["-V"])
     if name == "uniq":  # its second file is one that it writes
         return len([word for word in without_redirections(words) if word == "-" or not word.startswith("-")]) < 2
-    return name in LOOKS and not (LOOKS[name] and any(re.fullmatch(LOOKS[name], word) for word in words))
+    return name in LOOKS and not (LOOKS[name] and any(may_be(word, *LOOKS[name]) for word in words))
 
 
 def reads_a_pipe(call):
@@ -278,18 +315,45 @@ def reads_a_pipe(call):
     return name in ("cat", "head", "tail", "nl", "wc", "grep") or only_looks(call)
 
 
+def patterns_end(tokens, at):
+    """Where the patterns of a `case` end that start at one place of a line: at the sign with their bracket.
+
+    None if what stands there are no patterns. Patterns are one word, or
+    words with `|` between them, up to the `)`, all in one line, with a `(`
+    in front for those who like it. A word that holds the output of a
+    command is none: that command runs. And at the start of a line the `(`
+    is not taken for the start of patterns: `(tools/review)` on a line of
+    its own is also a command, which runs the tool.
+    """
+    at += tokens[at:at + 1] == ["("] and at > 0
+    while at + 1 < len(tokens):
+        word, sign = tokens[at], tokens[at + 1]
+        if not set(word) - set("();<>|&") or (PUT_IN in word and ("$(" in word or "`" in word or word.endswith("$"))):
+            return None
+        if sign.startswith(")") and not set(sign) - set("();<>|&"):
+            return at + 1
+        if sign != "|":
+            return None
+        at += 2
+    return None
+
+
 def shape(tokens, inside=()):
     """How a line is built: its `case`s, and its groups, loops and branches.
 
     Returns (the tokens without the patterns of a `case`, the `case`s that
     are open at the end, whether a command of the line prints to where its
-    own words say, how many groups the line opens and does not close).
+    own words say, how many groups the line opens and does not close,
+    whether words stand where patterns should).
 
     Between `in` or `;;` (`;&`, `;;&`) and the bracket, a `case` has
     patterns, and a pattern is no command: `*)` runs nothing. They are taken
     out, and what stands behind the bracket is read as the commands that it
-    is. `inside` are the `case`s that the lines before left open. (Where a
-    pattern holds the output of a command, nothing is taken out.)
+    is. `inside` are the `case`s that the lines before left open. But only
+    what is written as patterns is taken out (see patterns_end()). Other
+    words in their place are read as the commands that they may be, and the
+    last value says so: `case x in` and `git push` on the next line is no
+    `case` that a shell would run, and the push is a command of its own.
 
     A group, a loop or a branch can send on all that is printed inside it:
     `done | sh`, `fi > run.sh`. So a command prints to where its own words
@@ -299,24 +363,25 @@ def shape(tokens, inside=()):
     words in SENDS_ON, defines no function, and puts no output of a command
     into its text (`$(...)`, `<(...)`, `>(...)`).
     """
-    out, cases, start, depth, plain = [], list(inside), True, 0, not inside
+    out, cases, start, depth, plain, odd, skip = [], list(inside), True, 0, not inside, False, 0
     closed, tail = False, []  # behind a closing word or bracket: the signs that send its output on
     for at, token in enumerate(tokens):
+        if at < skip:
+            continue
         sign = not set(token) - set("();<>|&")
         if cases and cases[-1] == "pattern":
-            if PUT_IN in token and (token.endswith("$") or "$(" in token or "`" in token):
-                # A pattern can hold the output of a command, and that command runs. Then nothing
-                # is taken out: the line is read as if it had no `case`, word for word.
-                return list(tokens), (), False, 0
+            end = patterns_end(tokens, at)
             if token == "esac":
                 cases.pop()
                 out.append(token)
                 depth, closed, tail, start = depth - 1, True, [], False
-            elif sign and ")" in token:  # the bracket that ends the patterns: behind it stands a command
-                cases[-1] = "pattern" if re.search(";;|;&", token.split(")", 1)[1]) else "body"
+                continue
+            if end is not None:  # behind the bracket that ends the patterns stands a command
+                cases[-1] = "pattern" if re.search(";;|;&", tokens[end].split(")", 1)[1]) else "body"
                 out.append(";")
-                start = True
-            continue
+                start, skip = True, end + 1
+                continue
+            odd, cases[-1] = True, "body"  # no patterns: what stands here is read as commands
         if sign and not set(token) & set("<>"):  # a command ends
             if closed and (PIPE.search(token) or (tail and not only_to_the_screen(tail))):
                 plain = False
@@ -333,13 +398,13 @@ def shape(tokens, inside=()):
             if "(" in token:
                 plain, depth = False, depth + token.count("(")
             tail += [token] * closed
-        elif closed:
-            tail.append(token)
         elif cases and cases[-1] == "subject" and token == "in":
             cases[-1] = "pattern"
             out += [token, ";"]
             start = True
             continue
+        elif closed:
+            tail.append(token)
         elif start:
             if token == "case":
                 cases.append("subject")
@@ -353,7 +418,7 @@ def shape(tokens, inside=()):
         out.append(token)
     if depth or cases or (closed and tail and not only_to_the_screen(tail)):
         plain = False
-    return out, tuple(cases), plain, depth
+    return out, tuple(cases), plain, depth, odd
 
 
 def lexed(line):
@@ -400,8 +465,10 @@ def simple_commands(line, behind=None, screen=True, fed=False, inside=()):
         return [], unread
     if "`" in line:
         unread = "has a command in backquotes, which was not read"
-    tokens, cases, plain, depth = shape(tokens, inside)
+    tokens, cases, plain, depth, odd = shape(tokens, inside)
     plain = plain and screen
+    if odd:
+        unread = unread or "has words where the patterns of a `case` should stand: they were read as commands"
     found, words, pipe = [], [], []
     for token in tokens + [";"]:
         if token.startswith("<<"):  # the text of a here-document is not a command; the rest is not read
@@ -414,11 +481,12 @@ def simple_commands(line, behind=None, screen=True, fed=False, inside=()):
             continue
         behind_a_pipe = fed
         fed = piped = PIPE.search(token) is not None  # into a pipe, which `||` is not
-        with_sudo, stage = False, [None, False, False] if words else None
+        with_sudo, given, stage = False, [], [None, False, False] if words else None
         while words and (words[0] in BEFORE or re.match(r"\w+=", words[0])):
             if words[0] == "command" and words[1:2] in (["-v"], ["-V"]):
                 break  # `command -v name` asks where a name is found, and runs nothing
             first, words = words[0], words[1:]
+            given += [first.replace(PUT_IN, "")] * (first not in BEFORE)
             with_sudo = with_sudo or first == "sudo"
             # sudo [options] COMMAND, and timeout [options] DURATION COMMAND
             while first in VALUE_OPTIONS and words and words[0].startswith("-"):
@@ -435,6 +503,9 @@ def simple_commands(line, behind=None, screen=True, fed=False, inside=()):
             if rest and any(re.match(r"-\w*c$", option) for option in options):  # sh -c 'script'
                 shown = plain and not piped and only_to_the_screen([word.replace(PUT_IN, "") for word in words])
                 inner, inner_unread = simple_commands(rest[0], rest[1:], shown, behind_a_pipe)
+                for call in inner:  # what is set in front of the shell is set for the commands of its script
+                    if isinstance(call, Call):
+                        call.given = list(call.given) + given
                 found += inner
                 unread = unread or inner_unread
                 rest = []
@@ -451,7 +522,7 @@ def simple_commands(line, behind=None, screen=True, fed=False, inside=()):
                 rest, before = rest[step:], before + rest[:step]
             # The marks come off again; a word that had one says so by its kind.
             call = Call(WithShellText(word.replace(PUT_IN, "")) if PUT_IN in word else word for word in [name] + rest)
-            call.before = [word.replace(PUT_IN, "") for word in before]
+            call.before, call.given = [word.replace(PUT_IN, "") for word in before], given
             # `printf -v name` prints nothing: it writes the text into a variable.
             if name in ("echo", "printf") and plain and not piped and only_to_the_screen(call[1:]) \
                     and not (name == "printf" and call[1:] and call[1].startswith("-v")):
@@ -496,7 +567,7 @@ def spans(line, inside=()):
     tokens = lexed(mark_shell_text(without_comment(line)))
     if tokens is None:
         return 0, tuple(inside), False, False
-    shaped, cases, plain, depth = shape(tokens, inside)
+    shaped, cases, plain, depth, odd = shape(tokens, inside)
     return depth, cases, "exec" in tokens, bool(tokens) and not set(tokens[-1]) - set("();<>|&") and bool(
         re.search(r"(?<!\|)\|(?!\|)$", tokens[-1]))
 
@@ -507,7 +578,7 @@ def read(text):
     Lines that start with # are notes. One note matters: `# cut at 300` says
     that the system cuts every command off after 300 characters.
     """
-    cut, rows, groups, cases, elsewhere, fed = None, [], 0, (), False, False
+    cut, rows, groups, cases, elsewhere, fed, opened = None, [], 0, (), False, False, 0
     for line in text.splitlines():
         note = re.match(r"#\s*cut(?: off)?(?: at)?\s+(\d+)", line)
         if note:
@@ -516,11 +587,15 @@ def read(text):
             continue
         # Inside a group, a loop or a branch that an earlier line opened, nothing is "only printed".
         found, unread = simple_commands(line, screen=not (groups or cases or elsewhere), fed=fed, inside=cases)
-        opened, cases, sent, fed = spans(line, cases)
-        groups, elsewhere = max(0, groups + opened), elsewhere or sent
+        opened = opened if cases else len(rows)  # the line that opens the first `case` that is still open
+        more, cases, sent, fed = spans(line, cases)
+        groups, elsewhere = max(0, groups + more), elsewhere or sent
         if cut and len(line) >= cut:
             unread = "may be cut off (it is %d characters long)" % len(line)
         rows.append((line, found, unread))
+    if cases:  # what follows such a `case` was read as its body: nobody can say where it ends
+        line, found, unread = rows[opened]
+        rows[opened] = (line, found, unread or "opens a `case` that no `esac` closes")
     return rows
 
 
@@ -671,7 +746,8 @@ def calls_of(tool, rows, own_scripts=()):
             doubt = "command %d runs a script that the agent wrote (%s)" % (number, " ".join(own[0][:2]))
         elif named.search(line) and any(words[0] in LOOPS for words in found):
             doubt = "command %d calls %s inside a loop or a shell function" % (number, tool)
-        elif any(words[0] not in READERS and not isinstance(words[0], OnlyLooks)
-                 and not (isinstance(words[0], OnlyPrinted) and words[0] not in anew) for words in others):
+        elif any(not only_reads(words) and not isinstance(words[0], OnlyLooks)
+                 and not (isinstance(words[0], OnlyPrinted) and words[0] not in anew) for words in others) or any(
+                named.search(word) for words in found if words[0] != tool for word in getattr(words, "given", ())):
             doubt = "command %d names %s, but not as a plain call" % (number, tool)
     return calls, doubt

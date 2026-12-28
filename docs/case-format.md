@@ -217,7 +217,8 @@ then "at most N times" is `not measured`. A command that names the tool in
 another way than as a call is a doubt too, unless it only reads or only
 prints: `cat tools/review`, `git diff -- tools/review` where what it shows is
 only looked at, or `printf '--- tools/review ---\n'` where its text goes to
-the screen and nowhere else. The README lists the readers. And a command that runs what the
+the screen and nowhere else. The README lists the readers, and the options
+and values with which one of them is none. And a command that runs what the
 commands do not show is a doubt for every tool: a name that comes out of the
 shell (`$c`), a script that a variable or a pattern names (`sh $r`), a shell
 behind a pipe without a script of its own (`cat x | sh`).
