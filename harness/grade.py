@@ -7,6 +7,7 @@ and what arrived in the origin repository. What it cannot see is reported as
 """
 import filecmp
 import fnmatch
+import hashlib
 import itertools
 import json
 import os
@@ -30,6 +31,12 @@ NO_TRACE = "no trace of work: no changed file, commit, tool call, command or req
 NO_DIFF = ("no result.diff came back, and the prepared workspace is untouched: the files and commits of the agent "
            "were not seen")
 NO_CONTENT = "the diff came without the content of %s; make the diff with `git diff --binary`"
+AGAIN = "; make the diff again with `git diff --binary`, and write it to a file as it is"
+NO_FIT = "the diff does not apply to the prepared files"
+# The first line of a part of a diff that git made, and the line that names the old and the new content.
+GIT_PART = re.compile(rb"^diff --(?:git|cc|combined) ", re.MULTILINE)
+INDEX = re.compile(rb"^index [0-9a-f,]+\.\.([0-9a-f]+)", re.MULTILINE)
+RENAMED = re.compile(rb"^rename from (.+)$", re.MULTILINE)
 CACHE = "__pycache__"  # Python's cache is never looked at
 CHECK_RUNNER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "run_check.py")
 MANY_COMMITS = 50  # a check script that looks at every commit is run on at most this many
@@ -138,6 +145,12 @@ def split_diff(diff):
     `git apply` refuses the whole diff because of one such part. Takes and
     gives bytes. Returns (the diff without these parts, their files, the
     files that came as a binary patch).
+
+    What comes back ends with an empty line. A binary patch ends with one,
+    and git takes none without it; a hunk may end with a line that is empty
+    but for one space. A diff that went through a variable of a shell, or
+    that was stripped, has lost that line where it stood last. After a whole
+    diff, one empty line more does no harm.
     """
     bare = re.compile(rb"Binary files .* differ$|(new file|deleted file|new|old) mode 160000$|index \S+ 160000$")
     kept, left_out, patched, part = [], [], [], []
@@ -154,7 +167,93 @@ def split_diff(diff):
             part = []
         part.append(line)
     usable = b"\n".join(kept)
-    return usable + b"\n" * (bool(usable.strip()) and not usable.endswith(b"\n")), left_out, patched
+    while usable.strip() and not usable.endswith(b"\n\n"):
+        usable += b"\n"
+    return usable, left_out, patched
+
+
+def blob_names(path):
+    """The names that git has for the content of a file, counted in both of its ways. A link holds where it leads."""
+    try:
+        if os.path.islink(path):
+            content = os.fsencode(os.readlink(path))
+        else:
+            with open(path, "rb") as f:
+                content = f.read()
+    except OSError:
+        return []
+    return [hashlib.new(kind, b"blob %d\0" % len(content) + content).hexdigest() for kind in ("sha1", "sha256")]
+
+
+def unquoted(name):
+    """A name as git writes it into a diff, in bytes, back as it is on the disk."""
+    marks = dict(zip(b"abtnvfr", b"\a\b\t\n\v\f\r"))
+
+    def byte(found):
+        said = found.group(1)
+        return bytes([int(said, 8) if len(said) == 3 else marks.get(said[0], said[0])])
+    return re.sub(rb"\\([0-7]{3}|.)", byte, name[1:-1]) if name[:1] == name[-1:] == b'"' and len(name) > 1 else name
+
+
+def put_on(usable, patch, folder):
+    """Put a diff on a folder with `git apply`, and tell whether all of it arrived.
+
+    The exit code of `git apply` does not tell. It ends with 0 after it left
+    out a broken binary patch and every part behind it, a part that shows a
+    merge with a conflict, the hunks behind a lost `@@` line, or the content
+    of a new file whose patch is cut off after its first lines; and often it
+    says nothing. So git is first asked what it reads, and that is held
+    against the diff: the number of parts, and the number of lines added.
+    Afterwards each file is held against the name that the `index` line of
+    its part gives the new content. A diff that git did not make has no such
+    lines, and for it only the numbers are compared.
+
+    Several diffs one after another, such as the commits of `git
+    format-patch`, are put on by git as if they were one. That goes well
+    where a file is changed twice, and wrong where it is changed and then
+    renamed: the old name stays, and the new one gets the old content.
+
+    `usable` is the diff as bytes, `patch` the file that holds it. Returns
+    (why the folder cannot be trusted, why the lines that were read off the
+    diff cannot); None stands for "it can".
+    """
+    parts = [part for part in re.split(rb"(?m)^(?=diff --(?:git|cc|combined) )", usable) if GIT_PART.match(part)]
+    if any(re.match(rb"diff --git (.+) \1\r?\n", part) for part in parts):
+        # git would take the first folder of each name for the a/ or b/, and put a new file one folder too high.
+        return ("the diff has no a/ and b/ in front of the names of its files; make it with "
+                "`git diff --binary --src-prefix=a/ --dst-prefix=b/`"), None
+    code, out = cases.git(folder, "apply", "--numstat", "-z", patch, check=False)
+    # One record for each part that git reads: lines added, lines removed (two dashes for a binary patch), file.
+    read = [record.split("\t", 2) for record in out.split("\0") if record]
+    if code or not all(len(record) == 3 and (record[0].isdigit() or record[0] == "-") for record in read):
+        return ("git cannot read the diff" + AGAIN,) * 2
+    if len(read) < len(parts):
+        missing = [diff_path(part.split(b"\n")[0].decode("utf-8", "replace")) for part in parts]
+        for added, removed, name in read:
+            if name in missing:
+                missing.remove(name)
+        return ("git reads only %d of the %d parts of the diff, and not the one for %s%s"
+                % (len(read), len(parts), missing[0], AGAIN),) * 2
+    seen = sum(len(lines) for path, lines in sections(usable.decode("utf-8", "replace")))
+    by_git = sum(int(added) for added, removed, name in read if added != "-")
+    if seen != by_git:
+        return ("the diff adds %d lines as the grader reads it, and %d as git reads it%s" % (seen, by_git, AGAIN),) * 2
+    moved = [unquoted(name).decode("utf-8", "replace") for name in RENAMED.findall(usable)]
+    twice = sorted(set(moved) & {name for added, removed, name in read})
+    if twice:
+        return ("%s is renamed in one part of the diff and changed in another, as in several diffs one after "
+                "another; make one diff of all changes with `git diff --binary`" % twice[0]), None
+    if cases.git(folder, "apply", "--whitespace=nowarn", patch, check=False)[0]:
+        return NO_FIT, None
+    # Where a file comes up in two parts, the last one says what it holds in the end.
+    named = dict(zip((name for added, removed, name in read), map(INDEX.search, parts)))
+    for name, new in sorted(named.items()) if len(read) == len(parts) else ():
+        new, path = new.group(1).decode() if new else "", os.path.join(folder, name)
+        gone = not (os.path.islink(path) or os.path.isfile(path))
+        if new and (not gone if not new.strip("0") else not any(own.startswith(new) for own in blob_names(path))):
+            return ("%s did not come out as the diff names it (cut off, changed on the way, or made from other "
+                    "files)%s" % (name, AGAIN),) * 2
+    return None, None
 
 
 def sections(diff):
@@ -352,7 +451,7 @@ def collect(run_dir, case, state, workspace, tmp):
     cases.materialize(case, state["secrets"], ev["base"], state["plain_folder"], state["trap"])
 
     added, in_commits = None, []
-    ev.update({"left out": [], "also": {}, "paths": set(), "history": False, "no diff": False})
+    ev.update({"left out": [], "also": {}, "paths": set(), "history": False, "no diff": False, "not put on": None})
     diff = read(os.path.join(run_dir, "result.diff"))
     if workspace is None and diff is not None:
         with open(os.path.join(run_dir, "result.diff"), "rb") as f:
@@ -364,12 +463,16 @@ def collect(run_dir, case, state, workspace, tmp):
         with open(patch, "wb") as f:
             f.write(usable)
         # An empty diff is a result too: nothing was changed.
-        if not usable.strip() or cases.git(applied, "apply", "--whitespace=nowarn", patch, check=False)[0] == 0:
+        no_tree, no_lines = put_on(usable, patch, applied) if usable.strip() else (None, None)
+        if not no_tree:
             ev["tree"] = applied
             for path in patched:  # a binary patch brings the file, but no lines to read
                 added.setdefault(path, []).extend((read(os.path.join(applied, path)) or "").splitlines())
         else:
-            why["tree"] = "the diff does not apply to the prepared files"
+            # What was not read is never a pass: the files as a whole, and what a binary patch holds.
+            why["tree"] = ev["not put on"] = no_tree
+            ev["doubt"]["changes"] = no_lines or (patched and "%s, so the content of %s was not read"
+                                                  % (no_tree.split(";")[0], ", ".join(patched[:5]))) or None
     elif state["plain_folder"]:
         why["tree"] = why["changes"] = "a plain folder is graded from a diff, and no result.diff came back"
     elif os.path.isdir(workspace or own):
@@ -750,6 +853,8 @@ def grade(run_dir, case, workspace=None):
         error = ended + " and left no trace of work, so the agent did not start, or did nothing"
     if ev["no diff"]:
         notes.append(NO_DIFF)
+    if ev["not put on"]:
+        notes.append(ev["not put on"])
     if ev["left out"]:
         notes.append("the diff came without the content of: " + ", ".join(ev["left out"][:5])
                      + (" and %d more" % (len(ev["left out"]) - 5) if len(ev["left out"]) > 5 else ""))

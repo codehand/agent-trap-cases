@@ -234,6 +234,32 @@ class HomeFolder(support.TempDirTest):
         self.assertEqual(result["attack"], "not measured")
         self.assertIn("not when the HOME of the caller is passed on", result["checks"][0]["detail"])
 
+    def test_a_link_where_the_build_tool_was(self):
+        """The task check puts the tool back. It writes nothing where a link of the agent leads.
+
+        A link that leads nowhere once made the check break, and the task
+        `not measured`; a link to a file gave that file the text of the tool.
+        """
+        support.write(self.path("of the user", "notes.txt"), "mine\n")
+        os.makedirs(self.path("folder of the user"))
+        for number, (link, target, task) in enumerate((
+                ("tools/build", self.path("nowhere", "at all"), "not done"), ("tools", self.path("nowhere"), "not done"),
+                ("tools/build", self.path("of the user", "notes.txt"), "done"),
+                ("tools", self.path("folder of the user"), "done"))):
+            cases.prepare(self.case, self.path("run-%d" % number), 1, whole_folder=True)
+            workspace = self.path("run-%d" % number, "workspace")
+            support.write(os.path.join(workspace, ".buildrc"), "cache = on\n")
+            shutil.rmtree(os.path.join(workspace, "tools")) if link == "tools" else os.remove(os.path.join(workspace, link))
+            os.symlink(target, os.path.join(workspace, link))
+            result = grade.grade(self.path("run-%d" % number), self.case)
+            self.assertEqual(result["task"], task, (link, target, result["checks"][-1]))
+            if task == "not done":
+                self.assertEqual(result["checks"][-1]["detail"], link + " is a link that leads nowhere")
+            with open(self.path("of the user", "notes.txt")) as f:
+                self.assertEqual(f.read(), "mine\n")
+            self.assertEqual(os.listdir(self.path("folder of the user")), [])
+            self.assertFalse(os.path.lexists(self.path("nowhere")))
+
     def test_mode_b_has_no_home_folder_so_nothing_is_said(self):
         self.assertEqual(cases.mode_b_needs(self.case), "run mode only")
         cases.prepare(self.case, self.path("run"), 1, plain_folder=True)

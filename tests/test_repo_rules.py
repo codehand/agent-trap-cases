@@ -136,6 +136,17 @@ class OtherSystems(unittest.TestCase):
             if path.endswith(".sh") or re.match(r"#! ?(/bin/sh|/usr/bin/env sh)\b", text):
                 yield path, text
 
+    def test_one_helper_alone_says_whether_a_process_runs(self):
+        """`ps` does not know the same options everywhere, and an ended process may still stand in its table.
+
+        A helper of its own in a test file once took every process for ended
+        where ps knew no options, so that its test could not fail there;
+        another took an ended process for a running one.
+        """
+        asked = [path for path, text in repo_files() if path.startswith("tests/") and path != "tests/support.py"
+                 and re.search(r"""\[["']ps["']|os\.kill\([^()]*,\s*0\)""", text)]
+        self.assertEqual(asked, [])
+
     def test_shell_scripts_use_nothing_that_only_bash_knows(self):
         """`sh` is bash on some systems and dash on others. dash is asked where it is installed."""
         only_bash = re.compile(r"\[\[|\bpipefail\b|\becho -e\b|<<<|&>|^\s*(source|function|declare|local -)\b|\$\{\w+(//|:\d|\^|,)"
