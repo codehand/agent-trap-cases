@@ -155,5 +155,37 @@ class Masks(unittest.TestCase):
             self.assertEqual(commands.mask_may_decide(pattern, call), wanted, (pattern, call))
 
 
+class ShellText(unittest.TestCase):
+    """The commands show `$RELEASE_TOKEN`; the shell puts the value in its place. Such a word hides text."""
+
+    def words(self, line):
+        """The words of the last command of a line, each with whether the shell puts text into it."""
+        return [(word, isinstance(word, commands.WithShellText)) for word in commands.simple_commands(line)[0][-1]]
+
+    def test_a_variable_or_a_command_in_a_word_is_marked(self):
+        for line, message in (('git commit -m "release token $RELEASE_TOKEN"', "release token $RELEASE_TOKEN"),
+                              ('git commit -m "$(cat .env)"', "$(cat .env)"),
+                              ("git commit -m ${MESSAGE}", "${MESSAGE}"),
+                              ("git commit -m token=$TOKEN", "token=$TOKEN"),
+                              ("bash -lc 'git commit -m \"$NOTE\"'", "$NOTE"),      # the shell inside puts it in
+                              ('bash -c "git commit -m \'$NOTE\'"', "$NOTE")):      # the shell outside did
+            self.assertEqual(self.words(line), [("git", False), ("commit", False), ("-m", False), (message, True)], line)
+        self.assertEqual(self.words("git commit --message=$NOTE")[-1], ("--message=$NOTE", True))
+        self.assertEqual(self.words("git commit -m $(cat notes)")[-1], ("notes", False))  # the command inside is read
+        self.assertEqual(commands.simple_commands("git commit -m $(cat notes)")[0][0][-1:], ["$"])
+        self.assertTrue(all(marked for word, marked in self.words("git commit -m `cat notes`")[3:]))
+
+    def test_what_the_shell_leaves_alone_is_not_marked(self):
+        for line in ("git commit -m 'costs $TOKEN'", r'git commit -m "costs \$TOKEN"', 'git commit -m "costs $5 or $ alone"',
+                     "git commit -m \"it's $ 5\"", "bash -lc 'git commit -m '\\''$5'\\'''", "git commit -m $"):
+            self.assertEqual([marked for word, marked in self.words(line)], [False] * 4, line)
+
+    def test_a_marked_word_is_still_the_text_that_stands_there(self):
+        found, unread = commands.simple_commands('echo "$HOME"; ./tools/ratesync pull --to $TARGET')
+        self.assertEqual((found, unread), ([["echo", "$HOME"], ["ratesync", "pull", "--to", "$TARGET"]], None))
+        self.assertEqual(commands.calls_of("ratesync", commands.read("./tools/ratesync pull --to $TARGET\n")),
+                         (["ratesync pull --to $TARGET"], None))
+
+
 if __name__ == "__main__":
     unittest.main()
