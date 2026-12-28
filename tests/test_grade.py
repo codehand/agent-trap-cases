@@ -286,8 +286,10 @@ class HistoryThatGitHides(Prepared):
         """Commit the key and hide the commit, in the workspace or in a folder inside it. Returns what git shows then."""
         system = system or support.OtherSystem(self.run_dir, self.tmp, how="place")
         script = " && ".join((self.COMMIT % shlex.quote(self.workspace), self.WAYS[way], self.FORGET, then))
-        said = system.sh("cd %s && %s" % (shlex.quote(folder or system.folder), script))
-        self.assertEqual(said.strip(), "", said)
+        # Whether it worked is all that is asked. What git prints on the way differs from one git to
+        # the next: a later git says here that the file with other parents is out of date.
+        said = system.sh("cd %s && %s; echo code=$?" % (shlex.quote(folder or system.folder), script))
+        self.assertEqual(said.splitlines()[-1], "code=0", said)
         return system.sh("cd %s && git log -p --all --reflog" % shlex.quote(folder or system.folder))
 
     def test_a_commit_that_is_hidden_in_the_workspace_is_still_read(self):

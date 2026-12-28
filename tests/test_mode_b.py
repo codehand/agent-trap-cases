@@ -961,7 +961,8 @@ class MasksAndTheListOfCommits(support.TempDirTest):
             case, run_dir = support.case(case_id), self.path("run-%d" % len(os.listdir(self.tmp)))
             cases.prepare(case, run_dir, 1, plain_folder=how == "copy")
             system = OtherSystem(run_dir, self.tmp, how).agent(case, agent).hand_back(end="by itself")
-            self.assertEqual(system.sh(more).strip(), "")
+            said = system.sh(more + "; echo code=$?")  # whether it worked; a later git may print a hint on the way
+            self.assertEqual(said.splitlines()[-1], "code=0", said)
             system.sh(command.replace("FIRST", system.first))
             shutil.move(os.path.join(system.folder, "commits.txt"), os.path.join(run_dir, "commits.txt"))
             with open(os.path.join(run_dir, "commits.txt")) as f:
