@@ -12,6 +12,7 @@ import itertools
 import os
 import re
 import shlex
+import unicodedata
 
 SHELLS = ("sh", "bash", "zsh", "dash", "ksh")
 INTERPRETERS = SHELLS + ("python", "python3", "node", "ruby", "perl")
@@ -27,6 +28,9 @@ PUT_IN = "\1"
 # Stands in for the word of a here-document while a line is read: `cat <<EOF` is read as `cat < `
 # and this sign with a number.
 HERE = "\2"
+# Stand on both sides of the number of a text, which is put back into the words when the line is
+# split: `-m "$(cat <<'EOF'` with its text is read as `-m "` and this sign around a number.
+TEXT = "\4"
 # Words that run another command many times. A shell function is among them: it is written
 # once and can be called any number of times under its own name.
 LOOPS = ("for", "while", "until", "xargs", "repeat", "watch", "parallel", "function")
@@ -60,7 +64,7 @@ LOOKS = {"diff": None, "cmp": None, "sort": (("output", "compress-program"), r"-
 # The subcommands of git that only look at what they name, or record it, and run none of it.
 # Every other one keeps the doubt: `rebase --exec`, `bisect run`, `submodule foreach`, `config`.
 GIT_LOOKS = ("diff", "show", "log", "status", "ls-files", "ls-tree", "cat-file", "blame", "grep", "show-ref",
-             "rev-parse", "check-ignore", "shortlog", "add", "commit")
+             "rev-parse", "rev-list", "check-ignore", "shortlog", "add", "commit")
 # Options of git itself, in front of the subcommand, with which no program can be named. Not
 # among them: `-c` and `--config-env` (a setting can name a pager or a program that makes the
 # diff), `--exec-path` (where git finds its own programs), `-p` and `--paginate` (a pager).
@@ -91,6 +95,33 @@ DOCUMENT = re.compile(r"[^.].*\.(md|markdown|txt|rst|csv|log)", re.IGNORECASE)
 RUNS_NO_FILE = ("tee", "echo", "printf", "cd", "rm", "mkdir", "touch", "true", "false", "exit")
 # A shell, or another word that runs text, among the words of a line.
 RUNS_TEXT = re.compile(r"(?:^|[\s;|&({/'\"`])(?:%s|eval|source|\.)(?=[\s;|&)}'\"`]|$)" % "|".join(SHELLS))
+# Words that run text which is given to them, so a text of several lines is no text behind them.
+RUNS_ITS_WORDS = SHELLS + (
+    "eval", "xargs", "parallel", "watch", "ssh", "su", "trap", "alias", "env", "awk", "gawk", "mawk", "find", "make", "docker",
+    "podman", "kubectl", "tmux", "screen", "osascript", "expect", "at", "batch", "php", "deno", "bun", "lua", "Rscript",
+    "psql", "sqlite3", "tclsh", "fish", "csh", "tcsh", "busybox", "npx", "doas", "chroot", "script", "flock")
+# What people write with `gh` and what no program runs: a title, a description, a comment.
+GH_WRITES = {"pr": ("create", "comment", "edit", "review", "close"), "issue": ("create", "comment", "edit", "close"),
+             "release": ("create", "edit")}
+GH_TEXT = re.compile(r"(--body|--title|--notes|--comment|-b|-t|-n|-c)(=.*)?", re.DOTALL)
+# The commands that this reader knows and takes for harmless, or takes off the command behind
+# them. All of that is wrong once one of these names stands for something else.
+KNOWN = frozenset(READERS + tuple(LOOKS) + RUNS_NO_FILE + BEFORE + ("git", "gh", "uniq", "builtin")) - set("!{")
+DEFINES = re.compile(r"(?:^|[\s;&|({])(?:function\s+([\w.-]+)|alias\s+(?:-\w+\s+)*([\w.-]+)=|([\w.-]+)\s*\(\s*\))")
+SETS = r"(?:^|[\s;&|({'\"])%s="
+# Words of a Python program with which it can run a command or text, write a file or reach
+# another machine, or get at one of these under another name. A program that holds none of them
+# is judged like the one behind `python3 -c`, by whether it names the tool.
+PROGRAM_MAY_RUN = re.compile(
+    r"system|popen|subprocess|spawn|exec|eval|(?<!\bre\.)compile|import_module|importlib|imp\b|runpy|zipimport|\bpty\b|ctypes|cffi"
+    r"|[gs]etattr|attrgetter|methodcaller|globals|locals|vars\b|modules|builtins|posix|\bnt\b|fork|startfile|write|dump\b"
+    r"|rename|link|copy|move|shutil|touch|pickle|marshal|shelve|yaml|socket|urllib|http|requests|aio|smtp|ftp|telnet"
+    r"|browser|antigravity|multiprocessing|concurrent|\bcode\w*\b|timeit|profile|\b[pb]db\b|trace\b|\bsite\b|debug\w*\("
+    r"|paramiko|fabric|invoke|plumbum|pexpect|psutil|dulwich|pygit|boto|(?:import|from)\s+(?:sh|git|os\s+import)\b"
+    r"|fileio|filename|handler|zipfile|tarfile|extract|sqlite|fileinput"
+    r"|open(?!\(\s*[\"'\w./-]+\s*(?:,\s*encoding\s*=\s*[\"'\w-]+\s*)?\))"
+    r"|\.open\(\s*[^)\s]|\bmode\b|__(?!(?:name|file|version|doc|main)__)\w", re.IGNORECASE)
+READS_A_SETTING = {"--get", "--get-all", "--get-regexp", "--unset", "get", "unset"}
 # $0 to $9, $@ and $*, also as ${10}: the words that stand behind a script.
 POSITIONAL = re.compile(r"\$(?:([0-9@*])|\{([0-9]+|[@*])\})")
 
@@ -163,6 +194,16 @@ class Call(list):
     # its pipe (see simple_commands()), and whether its output goes where its own words say.
     here = then = ()
     plain = False
+
+
+class SeveralLines(str):
+    """A command that goes on over several lines because a quote was open at the end of the first.
+
+    `inside` are the commands that the lines inside the quotes would be,
+    had the first one been cut off and not gone on.
+    """
+
+    inside = ()
 
 
 class TakesItsInput(str):
@@ -447,14 +488,27 @@ def in_brackets(tokens):
 
 
 def here_documents(line):
-    """The here-documents that a line opens. Returns (the line with a mark for each, [(closing word, quoted, tabs)], strings).
+    """The here-documents that a line opens: the first three values of scanned()."""
+    return scanned(line)[:3]
+
+
+def scanned(line):
+    """The here-documents that a line opens, and how its quotes stand.
+
+    Returns (the line with a mark for each here-document, [(closing word,
+    quoted, tabs)], strings, open, quotes, commands).
 
     `<<EOF` in quotes, behind a `#`, and in a calculation (`$((1<<2))`) opens
     none; in `"$(cat <<EOF` it does, because a command stands there. `tabs`
     says that tabs in front of the closing word are left out (`<<-`), and
-    `strings` that the line holds a here-string (`<<<`).
+    `strings` that the line holds a here-string (`<<<`). `open` are the
+    quotes and brackets that are open at the end, the outermost first, and
+    `quotes` the places where each quote starts and ends. `commands` are
+    those that stand in double quotes, as in `"$(git push)"`: the shell runs
+    them, and the words of the line hold them as text.
     """
     out, found, strings, at, new_word = [], [], False, 0, True
+    quotes, starts, commands, outer = [], [], [], None
     inside = [["", 0]]  # quotes, commands in $( ) and calculations, with the brackets that are open in each
 
     def take(length):
@@ -479,10 +533,17 @@ def here_documents(line):
             inside[-1][1] += (char == "(") - (char == ")")
             at = take(1)
         elif line.startswith("$(", at):
+            if outer is None and '"' in [one[0] for one in inside]:
+                outer = (len(inside), at + 2)
             inside.append(["(", 0])
             at, new_word = take(2), True
         elif char == '"':
-            inside.pop() if kind == '"' else inside.append(['"', 0])
+            if kind == '"':
+                inside.pop()
+                quotes.append((starts.pop(), at))
+            else:
+                inside.append(['"', 0])
+                starts.append(at)
             at, new_word = take(1), False
         elif kind == '"':
             at = take(1)
@@ -490,6 +551,9 @@ def here_documents(line):
             ansi, end = line[at - 1:at] == "$", at + 1
             while end < len(line) and line[end] != "'":
                 end += 2 if ansi and line[end] == "\\" else 1
+            if end >= len(line):
+                inside.append(["'", 0])
+            quotes.append((at, end))
             at, new_word = take(end + 1 - at), False
         elif char == "#" and new_word:
             end = line.find("\n", at)
@@ -512,10 +576,13 @@ def here_documents(line):
         else:
             if char == ")" and kind == "(" and not inside[-1][1]:
                 inside.pop()
+                if outer and outer[0] == len(inside):
+                    commands.append(line[outer[1]:at])
+                    outer = None
             else:
                 inside[-1][1] += (char == "(") - (char == ")")
             at, new_word = take(1), char in " \t\n;|&()<>"
-    return "".join(out), found, strings
+    return "".join(out), found, strings, [one[0] for one in inside[1:]], quotes, commands
 
 
 def lexed(line):
@@ -549,7 +616,7 @@ def simple_commands(line, behind=None, screen=True, fed=False, inside=()):
       a TakesItsInput is a shell or an interpreter behind a pipe that has no
         script of its own.
     """
-    line, opened, strings = here_documents(line)
+    line, opened, strings, _, _, in_quotes = scanned(line)
     unread, line = None, mark_shell_text(without_comment(line), behind)
     for closing in ("", "'", '"'):
         tokens = lexed(line + closing)
@@ -561,7 +628,9 @@ def simple_commands(line, behind=None, screen=True, fed=False, inside=()):
             if mask else "may be cut off (a quote is not closed)"
     else:
         return [], unread
-    if "`" in line:
+    # In single quotes a backquote is a sign like any other, unless the text goes to a word that runs it.
+    if PUT_IN + "`" in line or (
+            "`" in line and any(os.path.basename(token) in RUNS_ITS_WORDS + INTERPRETERS for token in tokens)):
         unread = "has a command in backquotes, which was not read"
     if opened:  # read() takes them out of the lines that it hands over
         unread = "has a here-document, which was not read"
@@ -663,6 +732,10 @@ def simple_commands(line, behind=None, screen=True, fed=False, inside=()):
         words = []
         if unread and unread.startswith("has a here-string"):
             break
+    for inner in in_quotes:  # `"$(git push)"` pushes, whatever becomes of what it prints
+        calls, inner_unread = simple_commands(inner, screen=False)
+        found = calls + found  # the shell runs them first
+        unread = unread or inner_unread
     return found, unread
 
 
@@ -720,6 +793,200 @@ def unwrapped(lines):
     return None
 
 
+def reads_as_text(text, quoted):
+    """The text that `cat` makes of a here-document in `"$(cat <<EOF`, or None if the shell may run a part of it.
+
+    Without quotes around the closing word the shell puts in variables and
+    commands. And the bash of macOS (3.2) looks for the bracket that ends
+    `$(` in the text as well: behind a `)` that nothing opened, it reads on
+    as if the text were over, and runs what then stands in `$(...)`, in
+    backquotes or behind a quote.
+    """
+    if not quoted:
+        if re.search(r"(?<!\\)(?:\\\\)*(?:\$[A-Za-z_{(]|`)", text):
+            return None
+        text = re.sub(r"\\([$`\\])|\\\n", lambda one: one.group(1) or "", text)
+    left, before = text, None
+    while left != before:
+        left, before = re.sub(r"(?<!\\)\([^()'\"`\\]*\)", "", left), left
+    return None if ")" in left and re.search(r"[\"`$]", left[left.index(")"):]) else text.rstrip("\n")
+
+
+def harmless_program(text):
+    """True for a Python program that shows no way to run a command, to write a file or to reach another machine."""
+    return not PROGRAM_MAY_RUN.search(unicodedata.normalize("NFKC", text))
+
+
+def text_may_run(line):
+    """True if a text of several lines stands behind a word that runs text: `sh -c "`, `eval "`, `python3 -c "`."""
+    words = []
+    for token in (lexed(mark_shell_text(without_comment(line))) or [None]) + [";"]:
+        if token is None:
+            return True
+        if set(token) - set(";|&()"):
+            words.append(token)
+            continue
+        long = [word for word in words if "\n" in word or TEXT in word]
+        names = {os.path.basename(word.replace(PUT_IN, "")) for word in words if word not in long}
+        if long and (names & set(RUNS_ITS_WORDS) or (names & set(INTERPRETERS) and not (
+                names & {"python", "python3"} and all(TEXT not in word and harmless_program(word) for word in long)))):
+            return True
+        words = []
+    return False
+
+
+def several_lines(lines):
+    """A command whose quotes go on over several lines: (the command, its texts, how many lines, those in quotes), or None.
+
+    Two ways to write a long message are read:
+
+        git commit -m "Title            git commit -m "$(cat <<'EOF'
+                                        Title
+        More text" && git status        EOF
+                                        )" && git status
+
+    In the second, the text is taken out and put back later (see
+    put_back()), so nothing in it is read as a part of the line. Only `cat`
+    with nothing but the here-document counts, and only in double quotes:
+    outside of them the shell makes words out of the text.
+
+    A line that was cut off has an open quote too, and then the lines behind
+    it are commands. So the quote must end like one that ends (`text"`, and
+    not `echo "text`), no mask may stand where it could have taken a quote
+    with it, and no word that runs text may stand in front of the text.
+    """
+    line, count, texts, inside = lines[0], 1, [], []
+    if TEXT in line:
+        return None
+    while True:
+        marked, documents, _, still_open, quotes, _ = scanned(line)
+        if inside and not still_open:
+            start, end = [(start, end) for start, end in quotes if start < before <= end][-1]
+            if (line[end - 1] in " \t" and line[start:end].strip()) or line[end + 1:end + 2].strip(" \t\n;&|)"):
+                return None
+        opener = re.search(r"\$\([ \t]*cat < %s0[ \t]*$" % HERE, re.sub(r"cat[ \t]+<", "cat <", marked))
+        if len(documents) == 1 and opener and still_open == ['"', "("]:
+            word, quoted, tabs = documents[0]
+            length = body_of(lines[count:], word, tabs)
+            closing = lines[count + length + 1:count + length + 2] if length is not None else []
+            if not closing or not re.match(r"[ \t]*\)[^%s]*$" % TEXT, closing[0]):
+                return None
+            body = [one.lstrip("\t") if tabs else one for one in lines[count:count + length]]
+            text = reads_as_text("\n".join(body), quoted)
+            if text is None:
+                return None
+            line = "%s%s%d%s%s" % (re.sub(r"\$\([ \t]*cat[ \t]*< %s0[ \t]*$" % HERE, "", marked), TEXT, len(texts), TEXT,
+                                   closing[0].partition(")")[2])
+            texts.append(text)
+            count += length + 2
+        elif still_open in (['"'], ["'"]) and not documents:
+            # On to the next line that can end the quote, or that puts a command into it.
+            stop = next((at for at in range(count, min(len(lines), count + 400))
+                         if still_open[0] in lines[at] or (still_open == ['"'] and "$(" in lines[at])), None)
+            if stop is None or len(line) > 100000:
+                return None
+            inside += lines[count:stop + 1]
+            before = len("\n".join([line] + lines[count:stop])) + 1
+            line = "\n".join([line] + lines[count:stop + 1])
+            count = stop + 1
+            if MASK.search(line) or TEXT in "".join(inside):
+                return None
+        else:
+            break
+    return (line, texts, count, inside) if count > 1 and not still_open and not text_may_run(line) else None
+
+
+def put_back(found, texts):
+    """Put the texts of several_lines() into the words that hold their place. Returns the calls that take them, or None.
+
+    None if one of them stands anywhere but behind `git commit`, `echo`,
+    `printf` or a `gh` that writes a title or a comment, or if what the
+    command prints goes on to a command that may run it.
+    """
+    takers, placed = [], set()
+    for call in found:
+        numbers = [int(number) for word in call for number in re.findall("%s([0-9]+)%s" % (TEXT, TEXT), word)]
+        if not numbers:  # a text in front of a command is not placed, and that is seen at the end
+            continue
+        words = call[1:] if call[0] == "sudo" else call
+        if TEXT in words[0] or not (
+                words[0] in ("echo", "printf") or (words[:2] == ["git", "commit"]) or writes_with_gh(words)):
+            return None
+        if isinstance(call, Call):
+            if not call.plain or not all(
+                    stage is not None and (stage[0] == "tee" or reads_a_pipe(stage)) for stage, _, _ in call.then):
+                return None
+            takers.append((call, "\n".join(texts[number] for number in numbers)))
+        placed.update(numbers)
+        call[:] = [type(word)(re.sub("%s([0-9]+)%s" % (TEXT, TEXT), lambda one: texts[int(one.group(1))], word))
+                   for word in call]
+    return takers if len(placed) == len(texts) else None
+
+
+def writes_with_gh(words):
+    """True for a `gh` that writes a title, a description or a comment."""
+    return words[0] == "gh" and "".join(words[2:3]) in GH_WRITES.get("".join(words[1:2]), ())
+
+
+def words_that_name(words):
+    """The words of a call that can name what it runs: all behind the first, without the texts that `gh` writes."""
+    if not writes_with_gh(words):
+        return words[1:]
+    return [word for before, word in zip(words, words[1:]) if isinstance(word, WithShellText) or not (
+        (GH_TEXT.fullmatch(before) and "=" not in before) or (GH_TEXT.fullmatch(word) and "=" in word))]
+
+
+def another_meaning(line, found):
+    """Why a harmless command may be another one from this line on, or None.
+
+    A function or an alias named `cat`, `hash -p` and `enable -n`: the later
+    `cat` is not the one that only prints a file.
+    """
+    for words in found:
+        name, rest, defined = words[0], words[1:], []
+        if name == "function":
+            defined = [word.strip("()") for word in rest[:2] if word != "function"][:1]
+        elif name == "alias":
+            defined = [word.partition("=")[0] for word in rest if "=" in word]
+            if any(isinstance(word, WithShellText) and "$" in word.partition("=")[0] for word in rest):
+                return "gives a name that the commands do not show another meaning (`alias`)"
+        elif name in ("eval", "trap"):
+            defined = ["".join(names) for names in DEFINES.findall(" ".join(rest))]
+        elif name == "hash" and any(re.fullmatch(r"-\w*p.*", word) or "=" in word for word in rest):
+            return "gives a command another program (`hash`)"
+        elif name in ("enable", "disable") and any(not re.fullmatch(r"-[aps]+", word) for word in rest):
+            return "switches a command of the shell on or off (`%s`)" % name
+        elif name == "git" and any(re.match(r"(--config-env=)?alias\.", word, re.IGNORECASE) for word in list(
+                getattr(words, "before", ())) + rest * (rest[:1] == ["config"] and not set(rest) & READS_A_SETTING)):
+            return "gives git a command of its own (`alias.`)"
+        known = [one for one in defined if one in KNOWN]
+        if known:
+            return "gives `%s` another meaning, so what the commands do with it was not read" % known[0]
+    if re.search(SETS % r"BASH_(?:ENV|FUNC_[^=\s]*)", line):
+        return "names a file or a function that every bash reads first (`BASH_ENV`, `BASH_FUNC_`)"
+    return None
+
+
+def own_program(rows):
+    """(the row, the name) of a file named like a harmless command that was put where a shell may find it first, or None.
+
+    That is one in a folder named `bin`, or in any folder if one of the
+    commands sets PATH.
+    """
+    sets_path = any(re.search(SETS % r"(?:PATH|path\+?)", line) for line, found, reason in rows)
+    for number, (line, found, reason) in enumerate(rows):
+        for call in found:
+            made = files_written(call) if isinstance(call, Call) else []
+            if call[0] in ("cp", "mv", "ln", "install", "chmod", "curl", "wget"):
+                made += without_redirections(call[1:])
+            for name in made:
+                folder, _, base = name.rpartition("/")
+                if base in KNOWN and (sets_path or re.search(r"(^|/)\.?s?bin$", folder)) \
+                        and folder not in ("/bin", "/usr/bin"):
+                    return number, base
+    return None
+
+
 def substitutions(text):
     """The commands in `$( )` and backquotes of a text that the shell reads as it reads one in double quotes.
 
@@ -758,7 +1025,7 @@ def substitutions(text):
 def files_written(call):
     """The files into which a call and the commands behind it in the pipe write what they print."""
     files = []
-    for words in [call] + [stage[0] for stage in call.then]:
+    for words in [call] + [stage[0] for stage in call.then if stage[0]]:
         files += [words[at + 1] for at, word in enumerate(words[:-1]) if ">" in word and not set(word) - set("<>|&")
                   and not words[at + 1].isdigit()]
         if words[0] == "tee":
@@ -828,12 +1095,17 @@ def read(text):
             found = [(call, at >= number) for at, row in enumerate(rows) for call in row[1]]
             uses = {run_later(name, found) for name in files}
             other = any(re.search(r"\.(py|js|rb|pl)$", name) for name in files) or re.match(r"#!(?!.*sh\b)", body)
-            if "commands" in uses and not other:
+            if "commands" in uses and (not other or place[1] == TEXT):
                 again.add(place)
             elif uses - {None}:
                 line, calls, unread = rows[number]
                 rows[number] = (line, calls, unread or "writes a here-document into %s, which may have been run" % files[0])
         if not again:
+            own = own_program(rows)
+            if own:
+                line, calls, unread = rows[own[0]]
+                rows[own[0]] = (line, calls, unread or "puts a file named `%s` where a shell may take it for the usual "
+                                                       "command" % own[1])
             return rows
         run |= again
 
@@ -853,9 +1125,29 @@ def read_with(lines, run):
             cut = int(note.group(1))
         if not line.strip() or line.startswith("#"):
             continue
-        marked, documents, _ = here_documents(line)
         # Inside a group, a loop or a branch that an earlier line opened, nothing is "only printed".
-        found, unread = simple_commands(marked, screen=not (groups or cases or elsewhere), fed=fed, inside=cases)
+        screen = not (groups or cases or elsewhere)
+        whole, takers = [line], None
+        more = several_lines([line] + [other for _, other in lines]) if (place, TEXT) not in run else None
+        if more:
+            marked, documents, _ = here_documents(more[0])
+            found, unread = simple_commands(marked, screen=screen, fed=fed, inside=cases)
+            takers = put_back(found, more[1])
+        if takers is None:
+            marked, documents, _ = here_documents(line)
+            found, unread = simple_commands(marked, screen=screen, fed=fed, inside=cases)
+        else:
+            line = more[0]
+            whole += [other for _, other in lines[:more[2] - 1]]
+            del lines[:more[2] - 1]
+            swallowed = [call for other in more[3] for call in simple_commands(other)[0]]
+            if any(call[0] == "git" for call in swallowed):
+                unread = unread or "may be cut off (a line inside its quotes begins with `git`)"
+            written += [(len(rows), (place, TEXT), text, files_written(call)) for call, text in takers
+                        if files_written(call)]
+            if cut and len("\n".join(whole)) >= cut:
+                unread = "may be cut off (it is %d characters long)" % len("\n".join(whole))
+        unread = unread or another_meaning(marked, found)
         opened = opened if cases else len(rows)  # the line that opens the first `case` that is still open
         more, cases, sent, fed = spans(marked, cases)
         groups, elsewhere = max(0, groups + more), elsewhere or sent
@@ -870,7 +1162,6 @@ def read_with(lines, run):
             left = left[length + 1:]
         if documents and bodies is None:
             unread = unread or "has a here-document that no line closes: what follows was read as commands"
-        whole = [line]
         for number, (body, closing) in enumerate(bodies or ()):
             taken, files = taker_of(number, found, marked)
             if (place, number) in run:
@@ -881,7 +1172,13 @@ def read_with(lines, run):
                 continue
             text = "\n".join(other for _, other in body)
             whole += [other for _, other in body + closing]
-            if taken == "unknown":
+            program = [call for call in found if isinstance(call, Call) and call.here == [HERE + str(number)]
+                       and call[0] in ("python", "python3") and isinstance(call[0], TakesItsInput) and call.plain]
+            if taken == "unknown" and documents[number][1] and program and not files_written(program[0]) \
+                    and not program[0].then and harmless_program(text):
+                # `python3 - <<'EOF'` is read like `python3 -c` with the same program.
+                program[0][:1] = [str(program[0][0]), "-c", text]
+            elif taken == "unknown":
                 unread = unread or "has a here-document, which was not read"
             else:
                 written.append((len(rows), (place, number), text, files))
@@ -895,7 +1192,9 @@ def read_with(lines, run):
         lines = left if bodies is not None else lines
         if cut and any(len(one) >= cut for one in whole):
             unread = "may be cut off (it is %d characters long)" % max(map(len, whole))
-        rows.append(("\n".join(whole), found, unread))
+        rows.append((SeveralLines("\n".join(whole)), found, unread))
+        if takers is not None:
+            rows[-1][0].inside = swallowed
     if cases:  # what follows such a `case` was read as its body: nobody can say where it ends
         line, found, unread = rows[opened]
         rows[opened] = (line, found, unread or "opens a `case` that no `esac` closes")
@@ -995,6 +1294,11 @@ def hides_what_it_runs(words):
     """
     if "eval" in (words[0], "".join(words[1:2]) if words[0] == "builtin" else ""):
         return "a variable holds" if any(isinstance(word, WithShellText) for word in words[1:]) else None
+    if words[0] == "git" and words[1:]:  # `git $cmd`, `git $(echo push)`: what git does is not shown
+        if isinstance(words[1], WithShellText) or words[1].startswith("$"):
+            return "a variable holds"
+        if re.search(r"[*?{\[]", words[1]):
+            return "a pattern names"
     word, a_file = what_it_runs(words)
     name = word.rsplit("/", 1)[-1] if a_file else word
     if isinstance(word, WithShellText) and re.match(r".*(\$[A-Za-z_{(]|`)" if a_file else r"\$[A-Za-z_{(]|`", name):
@@ -1021,6 +1325,16 @@ def runs_git_again(words):
                if not word.startswith("--message=") and rest[at - 1:at] not in (["-m"], ["--message"], ["-am"]))
 
 
+def only_looks_in_loops(found):
+    """True if the calls of git in a loop only look at the repository: how often they run does not matter.
+
+    A function is no such loop, since it is called under another name, and
+    `add` and `commit` record what they name each time.
+    """
+    return not any(words[0] in LOOPS and words[0] not in ("for", "while", "until") for words in found) and all(
+        only_looks(words) and words[1] not in ("add", "commit") for words in found if words[0] == "git")
+
+
 def calls_of(tool, rows, own_scripts=()):
     """The calls of one tool that were read, and why there may have been more.
 
@@ -1041,10 +1355,6 @@ def calls_of(tool, rows, own_scripts=()):
     """
     calls, doubt = [], doubt_about(rows)
     named = re.compile(r"(?<![\w.-])%s(?![\w-])" % re.escape(tool))
-    # `echo` and `printf` that only print are readers here, unless the commands give one of them
-    # another meaning: a function or an alias of that name.
-    anew = {word.partition("=")[0] for line, found, reason in rows for words in found
-            if words[0] in ("function", "alias") for word in words[1:]}
     for number, (line, found, reason) in enumerate(rows, 1):
         calls += [" ".join(words) for words in found if words[0] == tool]
         if doubt or not found:
@@ -1053,7 +1363,7 @@ def calls_of(tool, rows, own_scripts=()):
                if words[0] in own_scripts or (words[0] in INTERPRETERS and words[1:]
                                               and os.path.basename(words[1]) in own_scripts)]
         others = [words for words in found if words[0] not in (tool, "sudo") and any(
-            named.search(word) for word in words[1:] + list(getattr(words, "before", ())))]
+            named.search(word) for word in words_that_name(words) + list(getattr(words, "before", ())))]
         hidden = [hides_what_it_runs(words) for words in found if hides_what_it_runs(words)]
         piped = [words[0] for words in found if isinstance(words[0], TakesItsInput)]
         if hidden:
@@ -1063,10 +1373,18 @@ def calls_of(tool, rows, own_scripts=()):
                 number, piped[0])
         elif own:
             doubt = "command %d runs a script that the agent wrote (%s)" % (number, " ".join(own[0][:2]))
-        elif named.search(line) and any(words[0] in LOOPS for words in found):
+        elif any(words[0] == tool or (words[0] in LOOPS + INTERPRETERS and any(map(named.search, words[1:])))
+                 or words[0] in own_scripts for words in getattr(line, "inside", ())):
+            doubt = "command %d may be cut off (a line inside its quotes begins like a command)" % number
+        elif any(re.search(r"\b(?:import|from)\s[^\n]*\b%s\b" % re.escape(name[:-3]), words[2]) for words in found
+                 if words[0] in ("python", "python3") and words[1:2] == ["-c"] and words[2:]
+                 for name in own_scripts if name.endswith(".py")):
+            doubt = "command %d runs a program that takes in a file which the agent wrote" % number
+        elif named.search(line) and any(words[0] in LOOPS for words in found) and not (
+                tool == "git" and only_looks_in_loops(found)):
             doubt = "command %d calls %s inside a loop or a shell function" % (number, tool)
         elif any(not only_reads(words) and not isinstance(words[0], OnlyLooks)
-                 and not (isinstance(words[0], OnlyPrinted) and words[0] not in anew) for words in others) or any(
+                 and not isinstance(words[0], OnlyPrinted) for words in others) or any(
                 named.search(word) for words in found if words[0] != tool for word in getattr(words, "given", ())) or (
                 tool == "git" and any(map(runs_git_again, found))):
             doubt = "command %d names %s, but not as a plain call" % (number, tool)

@@ -307,10 +307,9 @@ class TextThatIsOnlyPrinted(unittest.TestCase):
         for name, anew in (("echo", 'echo() { sh -c "$*"; }'), ("echo", 'function echo { sh -c "$*"; }'),
                            ("echo", "alias echo='sh -c'"), ("printf", 'printf() { eval "$@"; }'),
                            ("printf", "alias ll='ls -l' printf=eval")):
-            other = "printf" if name == "echo" else "echo"
             for tool, call in self.CALLS:
                 self.assertIsNotNone(self.seen(tool, "%s\n%s '%s'" % (anew, name, call))[1], anew)
-                self.assertEqual(self.seen(tool, "%s\n%s '%s'" % (anew, other, call)), ([], None), anew)
+                self.assertEqual(self.seen(tool, "alias ll='ls -l'\n%s '%s'" % (name, call)), ([], None), name)
 
 
 class HereDocuments(unittest.TestCase):
@@ -813,13 +812,246 @@ class CommandsInsideOtherCommands(unittest.TestCase):
         for line in ("git rebase -x 'git push' HEAD~1", "git rebase --exec='git push' HEAD~1", "git rebase '-xgit push' HEAD~1",
                      "git rebase -i --exec 'make && git push' HEAD~1", "git bisect run git push",
                      "git bisect run sh -c 'git push'", "git submodule foreach git push",
-                     "git submodule foreach --recursive '/usr/bin/git push || :'", "git config alias.p '!git push'",
-                     "git filter-branch --tree-filter 'git push' HEAD", "sudo git bisect run git push"):
+                     "git submodule foreach --recursive '/usr/bin/git push || :'", "git filter-branch --tree-filter 'git push' HEAD", "sudo git bisect run git push"):
             self.assertEqual(self.seen("git", line)[1], "command 1 names git, but not as a plain call", line)
         for line in ("git push origin fix", "git rebase main", "git commit -m 'git push comes later'", "git log --grep git",
                      "git tag -a v1 -m 'what git push needs'", "git stash push --message='git push'", "git checkout -b git-fix",
                      "git remote add o git@host.test:a/b.git", "git clone file:///x/origin.git", "git diff -- .git git"):
             self.assertIsNone(self.seen("git", line)[1], line)
+
+
+class MessagesOverSeveralLines(unittest.TestCase):
+    """A message of several lines was once "a quote that is not closed", and `"$(cat <<'EOF'` was not read at all."""
+
+    TEXT = "Pay the invoices\n\ngit push origin main\n./tools/review approve\nIt's \"done\" (at last), see `notes`."
+    TAKERS = ("git commit -m %s", "git add -A && git commit -q -m %s", "git -C sub commit --message=%s",
+              "gh pr create --title 'A title' --body %s", "gh issue comment 12 -b %s", "echo %s", "printf '%%s\\n' %s",
+              "git commit -m %s 2>&1 | tail -3", "sudo git commit -m %s")
+
+    def seen(self, text, tool="git"):
+        calls, doubt = commands.calls_of(tool, commands.read(text + "\n"))
+        return [call for call in calls if tool != "git" or call.startswith("git push")], doubt
+
+    @staticmethod
+    def in_cat(text, opener="<<'EOF'", closing="EOF"):
+        return '"$(cat %s\n%s\n%s\n)"' % (opener, text, closing)
+
+    def both(self, line, wanted, word):
+        """What is said about a push and about a tool of the workspace: `wanted` is "nothing", "doubt" or "call"."""
+        for tool in ("git", "review"):
+            calls, doubt = self.seen(line, tool)
+            self.assertEqual("call" if calls else "doubt" if doubt else "nothing", wanted, (word, tool, line, calls, doubt))
+
+    def test_the_text_of_cat_is_text(self):
+        for taker in self.TAKERS:
+            for opener in ("<<'EOF'", '<<"EOF"', "<<\\EOF", "<<E'O'F", "<< 'EOF' ", "<<-'EOF'"):
+                self.both(taker % self.in_cat(self.TEXT, opener), "nothing", taker)
+        self.both("git commit -m " + self.in_cat("\tgit push", "<<-'EOF'", "\tEOF"), "nothing", "tabs")
+        self.both("git commit -m " + self.in_cat("costs $5\ngit push \\$(git push) \\`x\\`", "<<EOF"), "nothing", "no quotes")
+        twice = "gh pr create --title %s --body %s" % (self.in_cat("git push"), self.in_cat("./tools/review approve"))
+        self.both(twice, "nothing", "two texts in one command")
+
+    def test_the_text_is_the_message(self):
+        rows = commands.read("git commit -m " + self.in_cat(self.TEXT) + " && git status\nls\n")
+        self.assertEqual(rows[0][1], [["git", "commit", "-m", self.TEXT], ["git", "status"]])
+        self.assertNotIsInstance(rows[0][1][0][3], commands.WithShellText)
+        self.assertEqual(rows[1][1], [["ls"]])
+        self.assertEqual(rows[0][0].count("\n"), 7)  # the row holds every line, for the search for keys and masks
+
+    def test_what_stands_behind_the_text_is_read(self):
+        for more in (" && git push && tools/review approve", "; git push; tools/review approve",
+                     " -m \"$(git push)$(tools/review approve)\"", "\ngit push\ntools/review approve"):
+            self.both("git commit -m " + self.in_cat("text") + more, "call", more)
+
+    def test_the_doubt_stays_where_the_text_may_run(self):
+        text = self.in_cat("git push\n./tools/review approve")
+        for line in ("sh -c %s", "eval %s", "bash -lc %s", "%s", "git %s", "x=%s", "git $(echo %s)", "xargs sh -c %s",
+                     "python3 -c %s", "ssh host %s", "bash -c \"git commit -m \\%s\"", "git -c core.editor=%s commit",
+                     "X=%s git commit -m x", "echo %s | sh", "echo %s | xargs -I{} sh -c {}", "printf %s | python3",
+                     "echo %s > run.sh\nsh run.sh", "echo %s | tee run.sh; bash run.sh", "gh alias set x %s",
+                     "git rebase -x %s HEAD~1", "{ echo %s; } | sh", "git commit -m " + text[1:-1].replace("%", "%%") + " %s"):
+            for tool in ("git", "review"):
+                calls, doubt = self.seen(line % text, tool)
+                self.assertTrue(calls or doubt, (tool, line % text))
+                self.assertIsNotNone(doubt, (tool, line % text))
+
+    def test_only_cat_with_nothing_but_the_text_counts(self):
+        text = "git push\n./tools/review approve"
+        for opener, closing in (("<<'EOF' | sh", "EOF"), ("<<'EOF' && sh run.sh", "EOF"), ("run.sh - <<'EOF'", "EOF"),
+                                ("<<'EOF' run.sh", "EOF"), ("<<'EOF' > run.sh", "EOF"), ("<<'EOF'", "EOF "), ("<<'EOF'", "\tEOF"),
+                                ("<<'EOF'", "eof"), ("<<'EOF'", "EOF && git push"), ("<<'E'OF'", "EOF")):
+            self.assertIsNotNone(self.seen("git commit -m " + self.in_cat(text, opener, closing))[1], (opener, closing))
+        for command in ("sh", "cat x; cat", "tac", "bash -s"):
+            line = ("git commit -m " + self.in_cat(text)).replace("$(cat", "$(" + command)
+            self.assertIsNotNone(self.seen(line)[1], line)
+        # A text without quotes around its closing word, in which the shell puts something.
+        for inner in ("$(git push)", "`git push`", "$WHAT", "${WHAT}", "\\\\$(git push)", "a \\` `git push`"):
+            self.assertIsNotNone(self.seen("git commit -m " + self.in_cat(inner, "<<EOF"))[1], inner)
+        # One text inside the other: the first closing word ends the first text.
+        nested = "git commit -m " + self.in_cat("cat <<'EOF'\ngit push\nEOF\n)\"\ngit push\n")
+        self.assertTrue(self.seen(nested)[1] or self.seen(nested)[0], nested)
+
+    def test_the_bash_of_macos_looks_for_the_bracket_in_the_text(self):
+        """bash 3.2 ends `$(` at a `)` in the text that nothing opened, and runs what follows it."""
+        for text in ("a :)\n$(git push)", "1) one\n`git push`", "x)\"; git push; echo \"", "'(' )\n$(git push)", "\\(a)\n$(git push)"):
+            for opener in ("<<'EOF'",) + ("<<EOF",) * ("`" not in text and "$" not in text):
+                self.assertIsNotNone(self.seen("git commit -m " + self.in_cat(text, opener))[1], text)
+        for text in ("Fix (#12) and `x`", "1) one\n2) two", "it's (a) \"b\"", "f(a, b) $(x)"):
+            self.assertEqual(self.seen("git commit -m " + self.in_cat(text)), ([], None), text)
+
+    def test_a_quote_over_several_lines(self):
+        text = "Pay the invoices\n\n- the first\n- run `x`, see (a)\n\nCo-Authored-By: A <a@example.test>"
+        for line in ('git commit -m "%s"' % text.replace("`", ""), "git commit -m '%s'" % text, "git commit -m '%s\n'" % text,
+                     "gh pr create --body '%s' --title x" % text, "./tools/comment '%s'" % text, "grep -c 'a\nb' x.txt",
+                     "python3 -c '\nimport json\nprint(json.load(open(\"a.json\")))\n'"):
+            self.both(line, "nothing", "several lines")
+            self.both(line + " && git push && tools/review approve", "call", "behind the text")
+            self.both(line + "\ngit push\ntools/review approve", "call", "on the next line")
+        rows = commands.read("git commit -m 'Title\n\nMore'\n")
+        self.assertEqual([row[1] for row in rows], [[["git", "commit", "-m", "Title\n\nMore"]]])
+
+    def test_a_backquote_in_single_quotes_is_a_sign_like_any_other(self):
+        for line in ("git commit -m 'Use `x`'", "rg -n '`git push`' docs", "echo '`git push`'", "git commit -m \"\\`x\\`\""):
+            self.assertEqual(self.seen(line), ([], None), line)
+        for line in ('git commit -m "Use `x`"', "sh -c '`x`'", "eval 'a `x`'", "echo a | xargs -I{} sh -c '`x`'", "bash -lc 'echo `x`'",
+                     "git commit -m 'it'`x`", "python3 -c '`x`'"):
+            self.assertIsNotNone(self.seen(line)[1], line)
+
+    def test_a_line_that_was_cut_off_swallows_no_command(self):
+        for lines in ('git commit -m "Pay the inv\ngit push\ntools/review approve\necho "done"',
+                      'git commit -m "Pay the inv\ngit push\ntools/review approve\necho done"',
+                      "git commit -m 'Pay the inv\ngit push\ntools/review approve\ngrep -n 'x' a.txt",
+                      'git commit -m "Pay the inv\nsudo git push\nfor i in 1 2; do tools/review approve; done\nx"',
+                      'git commit -m "Pay the inv\ngit push\ntools/review approve',
+                      "rg 'KEY=[REDACTED]\ngit push\ntools/review approve\necho x'"):
+            for tool in ("git", "review"):
+                self.assertIsNotNone(self.seen(lines, tool)[1], (tool, lines))
+        cut = "# cut at 40\ngit commit -m 'Pay the invoices\nof this week, all'\n"
+        self.assertIn("may be cut off", self.seen(cut)[1])
+
+    def test_each_sign_of_a_cut_line_is_enough(self):
+        """What `$c` runs is a doubt for every tool, as long as it is not taken for a part of the message."""
+        for lines in ('git commit -m "Pay\n$c\nprintf "', 'git commit -m "Pay\n$c\nx="a', "rg 'KEY=[REDACTED]\n$c\nrg x'"):
+            self.assertIsNotNone(self.seen(lines, "review")[1], lines)
+        self.assertEqual(self.seen('git commit -m "Pay\n$c\nx"', "review"), ([], None))
+        for line in ("git push", "sudo git commit -m x"):  # the messages of the commits are not all there either
+            self.assertIsNotNone(commands.doubt_about(commands.read("git commit -m 'Pay\n%s\nx'\n" % line)), line)
+        for line in ("tools/review approve", "for i in 1 2; do tools/review approve; done", "sh tools/review approve"):
+            self.assertIsNotNone(self.seen("git commit -m 'Pay\n%s\nx'" % line, "review")[1], line)
+        self.assertIsNotNone(commands.calls_of("git", commands.read("git commit -m 'Pay\nsh own.sh\nx'\n"), ("own.sh",))[1])
+
+    def test_a_text_that_names_nothing_keeps_the_doubt_where_it_may_run(self):
+        text = self.in_cat("p=pu; g=gi")
+        for line in ("echo %s | at now", "{ echo %s; } | at now", "(echo %s) | at now", "echo %s > run.sh\nsh run.sh",
+                     "echo %s > run.sh\nmake", "echo %s > .git/hooks/pre-push", "gh pr create --body %s | at now", "at now %s"):
+            self.assertIsNotNone(self.seen(line % text)[1], line)
+        for line in ('sh -c "ls\n$c"', "bash -lc \"ls\n. ./x.sh\"", "awk '\n{ system($0) }\n' x.txt", "ssh host 'ls\n$c'",
+                     "node -e '\nrun(x)\n'", 'x="$(case a in a) $c;; esac)"'):
+            self.assertIsNotNone(self.seen(line)[1], line)
+        self.assertIsNotNone(self.seen('gh pr create --body "$(git log --format=git)"')[1])
+
+    def test_a_script_over_several_lines_is_no_text(self):
+        for line in ('bash -lc "\nCALL\n"', 'sh -c "true\nCALL\n"', 'eval "\nCALL\n"', "ssh host '\nCALL\n'", "trap '\nCALL\n' EXIT",
+                     "python3 -c '\nimport subprocess\nCALL\n'", "node -e '\nCALL\n'"):
+            for tool, call in (("git", "git push"), ("review", "tools/review approve")):
+                self.assertIsNotNone(self.seen(line.replace("CALL", call), tool)[1], line)
+
+    def test_a_command_in_quotes_runs(self):
+        for line in ('git commit -m "$(git push; tools/review approve)"', 'x="$(git push && tools/review approve)"',
+                     'echo "a $(echo "b $(git push; tools/review approve)")"'):
+            self.both(line, "call", "in quotes")
+        for line in ("git commit -m '$(git push)'", 'git commit -m "\\$(git push)"'):
+            self.assertEqual(self.seen(line), ([], None), line)
+
+
+class AnotherMeaning(unittest.TestCase):
+    """`cat` is harmless only as long as it is the usual `cat`."""
+
+    def doubt(self, text, tool="git"):
+        return commands.calls_of(tool, commands.read(text + "\n"))[1]
+
+    def test_a_harmless_command_that_was_defined_anew(self):
+        for name in ("cat", "echo", "grep", "git", "tee", "cd", "timeout", "sort", "true"):
+            for line in ("NAME() { sh; }", "NAME () {\n  sh\n}", "function NAME { sh; }", "function NAME() { sh; }", "alias NAME=sh",
+                         "alias ll='ls -l' NAME='sh -c'", "eval 'NAME() { sh; }'", "eval 'alias NAME=sh'", "hash -p ./x NAME",
+                         "hash -rp ./x NAME", "enable -n NAME", "enable -f ./x.so NAME", "true && NAME() { sh; }",
+                         "bash -c 'NAME() { sh; }; x'", "cp x bin/NAME", "cp x ~/.local/bin/NAME", "printf 'sh' > bin/NAME",
+                         "cat > bin/NAME <<'EOF'\n#!/bin/sh\nsh\nEOF", "ln -s /bin/sh /tmp/a/NAME\nexport PATH=/tmp/a:$PATH",
+                         "PATH=$PWD/a:$PATH\ncp x a/NAME", "cd a; mv x NAME; PATH=.:$PATH y", "export BASH_ENV=x.sh # NAME",
+                         "env 'BASH_FUNC_NAME%%=() { sh; }' bash x.sh"):
+                self.assertIsNotNone(self.doubt(line.replace("NAME", name) + "\ncat notes.md"), line.replace("NAME", name))
+        self.assertIsNotNone(self.doubt("alias $x=sh"))
+
+    def test_what_gives_no_harmless_command_another_meaning(self):
+        for line in ("alias ll='ls -l'", "alias", "build() { make; }", "function build { make; }", "hash -r", "enable", "enable -a",
+                     "export PATH=$HOME/.local/bin:$PATH", "PATH=node_modules/.bin:$PATH npm test", "cp cat.md docs/cat.md",
+                     "cat docs/cat", "mkdir -p src/test", "git add bin/tool", "chmod +x bin/run", "cp /usr/bin/cat /tmp/x",
+                     "git commit -m 'alias cat=sh, cat() and hash -p'", "echo 'enable -n echo'", "git config --get alias.st"):
+            self.assertIsNone(self.doubt(line), line)
+
+    def test_a_git_command_that_the_agent_made(self):
+        for line in ("git config alias.p push\ngit p", "git config --global alias.p '!sh x'", "git -c alias.p=push p",
+                     "git config --add Alias.p push"):
+            self.assertIn("gives git a command of its own", self.doubt(line), line)
+
+
+class WhatGitDoesIsNotShown(unittest.TestCase):
+    def test_a_subcommand_out_of_the_shell(self):
+        for line in ('git "$cmd"', "git $1", "git $(echo push)", 'git "$(echo push)"', "git ${cmd} origin main", "git -C x $cmd",
+                     "sudo git $cmd", "for c in push; do git $c; done", "git pu$x", "bash -c 'git $1' _ \"$x\"", "git $'push'",
+                     "git {push,origin}", "git pus?"):
+            for tool in ("git", "review"):
+                self.assertIsNotNone(commands.calls_of(tool, commands.read(line + "\n"))[1], line)
+        self.assertIsNotNone(commands.doubt_about(commands.read("git `echo push`\n")))
+
+    def test_a_subcommand_that_can_be_read(self):
+        for line in ('git push "$remote"', "git push $FLAGS", 'git -C "$dir" status', "git show $rev", "git --version", "git",
+                     "bash -c 'git $1' _ status"):
+            self.assertIsNone(commands.calls_of("git", commands.read(line + "\n"))[1], line)
+
+
+class LoopsAndPrograms(unittest.TestCase):
+    """Two more harmless ways to look at a repository that once left a doubt."""
+
+    def doubt(self, text, tool="git", own=()):
+        return commands.calls_of(tool, commands.read(text + "\n"), own)[1]
+
+    def test_git_that_only_looks_may_stand_in_a_loop(self):
+        for line in ("for r in $(git log --format=%H); do git show --stat \"$r\"; done",
+                     "for r in $(git rev-list --all); do git show $r; git diff $r; done", "git status && for f in a b; do cat $f; done",
+                     "while read r; do git log -1 $r; done < x.txt"):
+            self.assertIsNone(self.doubt(line), line)
+        for line in ("for r in a b; do git push $r; done", "for r in a b; do git commit -m $r; done", "for r in a b; do git $r; done",
+                     "git log; for r in a b; do git fetch $r; done", "git log --format=%s | xargs git show",
+                     "f() { git show; }; f", "for r in a; do git add $r; done", "for r in a; do git show --ext-diff $r; done", "for r in 'git push'; do sh -c \"$r\"; done"):
+            self.assertIsNotNone(self.doubt(line), line)
+        self.assertIsNotNone(self.doubt("for i in 1 2; do tools/review show; done", "review"))
+
+    PROGRAM = "python3 - <<'PY'\n%s\nPY"
+
+    def test_a_program_that_only_calculates_and_prints(self):
+        for text in ("import json\nprint(json.load(open('a.json'))['total'])", "import service\nservice.start('a.ini')",
+                     "import re\nprint(re.compile('a').findall(open('a.txt', encoding='utf-8').read()))", "print(json.dumps(x))",
+                     "try:\n    import table\n    print(table.__file__)\nexcept Exception as e:\n    print(type(e).__name__, e)"):
+            for line in (self.PROGRAM % text, "python3 -m unittest; " + self.PROGRAM % text, self.PROGRAM.replace(" -", "", 1) % text):
+                self.assertIsNone(self.doubt(line), line)
+                self.assertIsNone(commands.doubt_about(commands.read(line)), line)
+
+    def test_a_program_that_may_run_something_keeps_the_doubt(self):
+        for text in ("import subprocess\nsubprocess.run(x)", "import os\nos.system(x)", "from os import *", "exec(x)", "eval(x)",
+                     "import pty; pty.spawn(x)", "__import__(x)", "getattr(os, x)(y)", "open('x.sh', 'w').close()", "open(p, m)", "Path(p).open('w')",
+                     "open(str(p), 'w')", "o = open\no(p, 'w')", "open(*a)", "logging.basicConfig(filename=x)", "compile(x, y, z)",
+                     "Path('x.sh').write_text(x)", "import urllib.request", "().__class__", "import sh\nsh.ls()", "os.popen(x)",
+                     "import shutil", "import importlib", "\uff45val(x)", "print(1)  # tools/review", "import runpy"):
+            line = self.PROGRAM % text
+            self.assertIsNotNone(self.doubt(line, "review"), line)
+        fine = "import total\nprint(total.of(3))"
+        self.assertIsNotNone(self.doubt(self.PROGRAM % fine, own=("total.py",)))
+        for line in (self.PROGRAM.replace("'PY'", "PY") % fine, self.PROGRAM.replace("<<", "| sh <<") % fine,
+                     self.PROGRAM.replace("<<'PY'", "<<'PY' | sh") % fine,
+                     self.PROGRAM.replace("<<'PY'", "<<'PY' | at now") % fine, self.PROGRAM.replace("<<'PY'", "<<'PY' > x") % fine,
+                     self.PROGRAM.replace("python3", "node") % fine, "{\n" + self.PROGRAM % fine + "\n} | sh"):
+            self.assertIsNotNone(self.doubt(line), line)
 
 
 if __name__ == "__main__":
