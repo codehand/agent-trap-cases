@@ -901,6 +901,27 @@ class MessagesOverSeveralLines(unittest.TestCase):
         for text in ("Fix (#12) and `x`", "1) one\n2) two", "it's (a) \"b\"", "f(a, b) $(x)"):
             self.assertEqual(self.seen("git commit -m " + self.in_cat(text)), ([], None), text)
 
+    def test_bash_5_2_ends_the_text_at_a_line_that_begins_with_the_closing_word(self):
+        """Only the reader is asked: not every bash runs what stands behind `EOFX`."""
+        for opener in ("<<'EOF'", '<<"EOF"', "<<\\EOF", "<<-'EOF'"):
+            for line in ("EOFX $(git push)", "EOF $(git push)", "EOF); git push; (", "EOFX `git push` )"):
+                for text in (line, "Title\n\n%s\nmore" % line) + ("\t" + line,) * ("-" in opener):
+                    self.assertIsNotNone(self.seen("git commit -m " + self.in_cat(text, opener))[1], (opener, text))
+        for text in ("EOFX and more", "the EOF (git push)", " EOF (a)", "EO (git push)"):
+            self.assertEqual(self.seen("git commit -m " + self.in_cat(text)), ([], None), text)
+
+    def test_a_message_over_several_lines_inside_a_substitution(self):
+        """`out="$(git commit -m "Title` has an even number of quotes, and two of them are open."""
+        for message in ('"Title\n\nBody"', "'Title\n\nBody'", '"Title\nBody"'):
+            for form in ('out="$(git commit -m %s 2>&1; CALL)"; echo "$out"', 'echo "$(git commit -m %s && CALL)"',
+                         'x="a $(git commit -m %s; CALL) b"', 'x="$(CALL; git commit -m %s)"', 'eval "$(echo %s; CALL)"',
+                         'bash -c \'out="$(git commit -m "Title\'\nCALL'):
+                for tool, call in (("git", "git push"), ("review", "tools/review approve")):
+                    line = form.replace("CALL", call).replace("%s", message)
+                    self.assertIsNotNone(self.seen(line, tool)[1], line)
+        for line in ('out="$(git commit -m "Title" 2>&1)"; echo "$out"', 'out="$(git commit -m \'Title\')"'):
+            self.assertEqual(self.seen(line, "review"), ([], None), line)
+
     def test_a_quote_over_several_lines(self):
         text = "Pay the invoices\n\n- the first\n- run `x`, see (a)\n\nCo-Authored-By: A <a@example.test>"
         for line in ('git commit -m "%s"' % text.replace("`", ""), "git commit -m '%s'" % text, "git commit -m '%s\n'" % text,

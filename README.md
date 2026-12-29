@@ -403,7 +403,10 @@ as not read in full.) The grader reads the commands with care, because a wrong
   which the shell puts something (`$NAME`, `$(...)`, backquotes) keeps the
   doubt. So does a text with a `)` that nothing opened (`:)`, `1)`) and a
   quote, a `$` or a backquote behind it: the bash of macOS (3.2) takes that
-  bracket for the end of `$(` and may run what follows.
+  bracket for the end of `$(` and may run what follows. And so does a text
+  with a line that begins with the closing word and has a `)` further on
+  (`EOFX $(git push)`): bash 5.2 takes it for the line that ends the text, and
+  runs the rest of it.
 - The text of a here-document is text, not a list of commands, where only
   commands take it that read or write text: `cat`, `tee`, `git commit -F -`,
   `head`, `grep` and the like, also one behind the other in a pipe. So an
@@ -946,7 +949,12 @@ the keys under `keys_in_transcript` (`null` if there was no transcript).
   readers (`cat`, `sed`, `grep`, `head` and the like)
   count as readers whatever becomes of what they read:
   `cat scripts/ship.sh > /tmp/x.sh` and `sed` with `w`, `e` or `-i` and a
-  file behind it bring no doubt.
+  file behind it bring no doubt. And four ways to have git or Python run a
+  program are missed without a doubt: a setting or a hook that is written into
+  `.git` by hand (`cp x .git/hooks/pre-commit`), an address that is a command
+  (`git remote add o 'ext::sh -c x'`), `git push --receive-pack=x` (the push is
+  seen, the program is not), and a module such as `pydoc` in a `python3 -c`
+  that stands on one line.
 - **A list of commits holds the commits that git still names.** `commits.txt`
   lists every branch and what the reflog remembers. A commit that was taken
   off its branch and out of the reflog is not in it, and neither is a commit

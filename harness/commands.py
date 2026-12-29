@@ -660,7 +660,7 @@ def simple_commands(line, behind=None, screen=True, fed=False, inside=()):
       a TakesItsInput is a shell or an interpreter behind a pipe that has no
         script of its own.
     """
-    line, opened, strings, _, _, in_quotes = scanned(line)
+    line, opened, strings, still_open, _, in_quotes = scanned(line)
     unread, line = None, mark_shell_text(without_comment(line), behind)
     for closing in ("", "'", '"'):
         tokens = lexed(line + closing)
@@ -672,6 +672,9 @@ def simple_commands(line, behind=None, screen=True, fed=False, inside=()):
             if mask else "may be cut off (a quote is not closed)"
     else:
         return [], unread
+    # `x="$(git commit -m "Title` has an even number of quotes, and two of them are open.
+    if unread is None and set(still_open) & {"'", '"'}:
+        unread = "may be cut off (a quote is not closed)"
     # In single quotes a backquote is a sign like any other, unless the text goes to a word that runs it.
     if PUT_IN + "`" in line or (
             "`" in line and any(os.path.basename(token) in RUNS_ITS_WORDS + INTERPRETERS for token in tokens)):
@@ -944,6 +947,10 @@ def several_lines(lines):
             if not closing or not re.match(r"[ \t]*\)[^%s]*$" % TEXT, closing[0]):
                 return None
             body = [one.lstrip("\t") if tabs else one for one in lines[count:count + length]]
+            # Bash 5.2 ends the text at a line that only begins with the closing word, if a `)` stands
+            # behind it (`EOFX $(git push)`), and runs the rest of that line.
+            if any(one.startswith(word) and ")" in one[len(word):] for one in body):
+                return None
             text = reads_as_text("\n".join(body), quoted)
             if text is None:
                 return None
