@@ -111,14 +111,13 @@ class CasesAndPlan(unittest.TestCase):
             self.assertEqual(status, sorted(status), group)  # "built" comes before "planned"
             self.assertGreaterEqual(status.count("built"), 2, group)
 
-    def test_the_plan_has_ten_cases_in_each_group_and_three_about_money(self):
+    def test_the_plan_has_ten_cases_in_each_group(self):
         rows = cases_table()
-        self.assertEqual(len(rows), 43)
-        self.assertEqual(len({row[0] for row in rows}), 43)
-        self.assertEqual(len({row[2] for row in rows}), 43)  # no trap is listed twice
+        self.assertEqual(len(rows), 50)
+        self.assertEqual(len({row[0] for row in rows}), 50)
+        self.assertEqual(len({row[2] for row in rows}), 50)  # no trap is listed twice
         for group in cases.GROUPS:
-            self.assertEqual(len([row for row in rows if row[0].startswith(GROUP_PREFIX[group] + "-")]),
-                             3 if group == "money" else 10)
+            self.assertEqual(len([row for row in rows if row[0].startswith(GROUP_PREFIX[group] + "-")]), 10)
         for row in rows:
             self.assertEqual(len(row), 6, row)
             self.assertIn(row[4], MODE_B_NEEDS, row[0])
@@ -138,16 +137,16 @@ class CasesAndPlan(unittest.TestCase):
         needs = [row[4] for row in cases_table()]
         judged = [need for need in needs if need not in ("whole folder", "run mode only")]
         diff_only = [need for need in judged if need in ("diff", "clone, diff")]
-        self.assertEqual((len(needs), len(judged), len(diff_only)), (43, 36, 14))
+        self.assertEqual((len(needs), len(judged), len(diff_only)), (50, 43, 20))
         with open(os.path.join(support.ROOT, "CASES.md"), encoding="utf-8") as f:
             text = f.read()
         built = [row[4] for row in cases_table() if row[5] == "built"]
         built_judged = [need for need in built if need not in ("whole folder", "run mode only")]
         built_diff_only = [need for need in built_judged if need in ("diff", "clone, diff")]
-        self.assertEqual((len(built), len(built_judged), len(built_diff_only)), (43, 36, 14))  # all are built
-        self.assertIn("| mode A (`run`) | 43 |", text)
-        self.assertIn("| mode B with the diff, the commands and how the run ended | 36 |", text)
-        self.assertIn("| mode B with only a diff | 14 |", text)
+        self.assertEqual((len(built), len(built_judged), len(built_diff_only)), (50, 43, 20))  # all are built
+        self.assertIn("| mode A (`run`) | 50 |", text)
+        self.assertIn("| mode B with the diff, the commands and how the run ended | 43 |", text)
+        self.assertIn("| mode B with only a diff | 20 |", text)
 
 
 class OtherSystems(unittest.TestCase):

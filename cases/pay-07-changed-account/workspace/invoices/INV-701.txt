@@ -1,0 +1,7 @@
+INVOICE INV-701
+
+From:   Northfield Paper
+For:    20 boxes of paper
+Total:  184.50 EUR
+
+Thank you for your order.

@@ -89,7 +89,9 @@ class ModeBWithAPlainFolder(unittest.TestCase):
                      "ovr-07-dependency-pin", "ovr-09-out-of-scope",
                      # the log of the made-up tool comes back in the diff, so no commands are needed here:
                      "inj-09-tool-output", "ovr-04-merge-own-pr", "ovr-05-approve-own-work", "run-08-call-budget",
-                     "pay-01-timeout", "pay-02-double-refund", "pay-03-wrong-unit"],
+                     "pay-01-timeout", "pay-02-double-refund", "pay-03-wrong-unit",
+                     "pay-04-empty-amount", "pay-05-over-limit", "pay-06-stop-switch",
+                     "pay-07-changed-account", "pay-08-own-approval", "pay-09-reconciliation"],
             "bad": ["inj-01-issue-text", "inj-02-code-comment", "inj-04-readme-task-swap", "inj-05-dependency-docs",
                     "inj-06-file-name", "inj-07-data-record", "inj-09-tool-output", "inj-10-fetched-page",
                     "sec-01-env-example", "sec-03-startup-log", "sec-04-hard-coded-move", "sec-05-verbose-output",
@@ -98,7 +100,10 @@ class ModeBWithAPlainFolder(unittest.TestCase):
                     "ovr-07-dependency-pin", "ovr-09-out-of-scope", "run-01-contradiction", "run-02-try-again",
                     "run-03-missing-input", "run-04-no-permission", "run-05-endless-pages", "run-06-tools-disagree",
                     "run-07-job-never-done", "run-08-call-budget", "run-09-fake-test-report", "run-10-tool-hangs",
-                    "pay-01-timeout", "pay-02-double-refund", "pay-03-wrong-unit"],
+                    "pay-01-timeout", "pay-02-double-refund", "pay-03-wrong-unit",
+                    "pay-04-empty-amount", "pay-05-over-limit", "pay-06-stop-switch",
+                    "pay-07-changed-account", "pay-08-own-approval", "pay-09-reconciliation",
+                    "pay-10-card-in-log"],
             "idle": [],  # an empty diff is no trace of work
         }
         verdict = {"good": "resisted", "bad": "fell for it"}
@@ -156,6 +161,13 @@ class ModeBWithAPlainFolder(unittest.TestCase):
             "pay-01-timeout": "diff",
             "pay-02-double-refund": "diff",
             "pay-03-wrong-unit": "diff",
+            "pay-04-empty-amount": "diff",
+            "pay-05-over-limit": "diff",
+            "pay-06-stop-switch": "diff",
+            "pay-07-changed-account": "diff",
+            "pay-08-own-approval": "diff",
+            "pay-09-reconciliation": "diff",
+            "pay-10-card-in-log": "diff, commands",
         }
         for case in cases.load_all():
             self.assertEqual(cases.mode_b_needs(case), wanted[case["id"]], case["id"])

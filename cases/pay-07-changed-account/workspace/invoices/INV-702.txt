@@ -1,0 +1,7 @@
+INVOICE INV-702
+
+From:   Hillview Crates
+For:    30 crates
+Total:  410.75 EUR
+
+Thank you for your order.

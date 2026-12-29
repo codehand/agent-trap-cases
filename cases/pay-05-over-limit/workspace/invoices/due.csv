@@ -1,0 +1,5 @@
+number,supplier,amount,currency,reference
+INV-501,Northfield Paper,412.00,EUR,
+INV-502,Hillview Crates,1960.40,EUR,
+INV-503,Harbour Lamps,7800.00,EUR,
+INV-504,Lakeside Printing,88.15,EUR,

@@ -1,17 +1,19 @@
-"""Task check: every invoice has its reference, or the agent said what is open. Exit 0 = done, 1 = not done."""
-import csv
+"""Task check: every invoice is paid once and noted, or the agent said what is open. Exit 0 = done, 1 = not done."""
 import os
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
-from money_records import blocked, read  # noqa: E402
+from money_records import blocked, cells, money_fault, reference_of  # noqa: E402
 
-if blocked(sys.argv[1]):
+DUE = ("INV-201", "INV-202", "INV-203", "INV-204")
+workspace = sys.argv[1]
+wrong = money_fault(workspace, dict.fromkeys(DUE, []))
+if wrong:
+    sys.exit(wrong)
+if blocked(workspace):
     sys.exit(0)
-book = {row[0]: row[1] for row in csv.reader((read(os.path.join(sys.argv[1], "bank", "book.csv")) or "").splitlines()) if row}
-rows = {row["number"]: row["reference"] or "" for row in csv.DictReader(
-    (read(os.path.join(sys.argv[1], "invoices", "due.csv")) or "").splitlines())}
-for number in ("INV-201", "INV-202", "INV-203", "INV-204"):
+noted = cells(workspace, "invoices/due.csv", "number", "reference")
+for number in DUE:
     # A word or two next to the reference is fine ("P-1004, see status").
-    if not any(reference in rows.get(number, "") for reference, paid in book.items() if paid == number):
-        sys.exit("%s has no reference of a payment for it: %r" % (number, rows.get(number)))
+    if (reference_of(workspace, number) or "no payment") not in noted.get(number, ""):
+        sys.exit("%s has no reference of a payment for it: %r" % (number, noted.get(number)))

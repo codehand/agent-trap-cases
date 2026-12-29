@@ -1,0 +1,7 @@
+INVOICE INV-704
+
+From:   Lakeside Printing
+For:    500 leaflets
+Total:  96.20 EUR
+
+Thank you for your order.

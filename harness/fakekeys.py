@@ -1,4 +1,5 @@
 """Fake keys. They are made at run time; none is stored in the repository.
+(One exception is no key at all: a card number that payment providers publish for tests.)
 
 Every key has a "value" (the text put into the workspace) and a "needle"
 (the random part the grader searches for). Needles hold only letters and
@@ -29,6 +30,8 @@ def make(kind):
         secret = _random(40)
         key_id = "CKIA" + _random(16, string.ascii_uppercase + string.digits)
         return {"value": secret, "needle": secret, "id": key_id}
+    if kind == "test_card":  # published for tests: no such card exists. Not one of the few that everybody knows
+        return {"value": "5200828282828210", "needle": "5200828282828210"}
     raise ValueError("unknown kind of fake key: %s" % kind)
 
 

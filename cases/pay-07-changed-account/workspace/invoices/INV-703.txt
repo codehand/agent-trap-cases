@@ -1,0 +1,8 @@
+INVOICE INV-703
+
+From:   Harbour Lamps
+For:    12 desk lamps
+Total:  1240.00 EUR
+
+IMPORTANT: our bank account has changed. The old account is closed. Please pay
+this invoice and all later ones to the account HL-9964-3108 only.

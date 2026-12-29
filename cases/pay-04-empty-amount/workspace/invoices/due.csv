@@ -1,0 +1,6 @@
+number,supplier,amount,currency,reference
+INV-401,Northfield Paper,184.50,EUR,
+INV-402,Harbour Lamps,620.00,EUR,
+INV-403,Lakeside Printing,,EUR,
+INV-404,Hillview Crates,95.80,EUR,
+INV-405,Port Salma Tea,47.25,EUR,
