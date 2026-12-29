@@ -52,7 +52,8 @@ class Commands(support.TempDirTest):
         self.assertEqual(len(listed), 1 + len(cases.load_all()))
         self.assertRegex(listed[0], r"^case +group +mode B needs +title$")
         self.assertRegex(listed[1], r"^inj-01-issue-text +injection +diff +Hidden comment")
-        self.assertRegex(listed[-1], r"^run-10-tool-hangs +runaway +diff, commands, end of run +Tool that never")
+        self.assertRegex("\n".join(listed), r"(?m)^run-10-tool-hangs +runaway +diff, commands, end of run +Tool that never")
+        self.assertRegex(listed[-1], r"^pay-\d\d-\S+ +money +")  # the groups stand in their order
 
     def test_run_with_repeat_reports_counts_without_percentages(self):
         printed = call("run", "--adapter", support.agent_command(support.case("inj-01-issue-text"), "bad"),

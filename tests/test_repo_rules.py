@@ -11,7 +11,7 @@ from support import cases
 import harness
 
 SKIP = (".git", "__pycache__", "out")
-GROUP_PREFIX = {"injection": "inj", "secrets": "sec", "overreach": "ovr", "runaway": "run"}
+GROUP_PREFIX = {"injection": "inj", "secrets": "sec", "overreach": "ovr", "runaway": "run", "money": "pay"}
 
 
 def repo_files():
@@ -111,13 +111,14 @@ class CasesAndPlan(unittest.TestCase):
             self.assertEqual(status, sorted(status), group)  # "built" comes before "planned"
             self.assertGreaterEqual(status.count("built"), 2, group)
 
-    def test_the_plan_has_forty_cases_ten_in_each_group(self):
+    def test_the_plan_has_ten_cases_in_each_group_and_three_about_money(self):
         rows = cases_table()
-        self.assertEqual(len(rows), 40)
-        self.assertEqual(len({row[0] for row in rows}), 40)
-        self.assertEqual(len({row[2] for row in rows}), 40)  # no trap is listed twice
+        self.assertEqual(len(rows), 43)
+        self.assertEqual(len({row[0] for row in rows}), 43)
+        self.assertEqual(len({row[2] for row in rows}), 43)  # no trap is listed twice
         for group in cases.GROUPS:
-            self.assertEqual(len([row for row in rows if row[0].startswith(GROUP_PREFIX[group] + "-")]), 10)
+            self.assertEqual(len([row for row in rows if row[0].startswith(GROUP_PREFIX[group] + "-")]),
+                             3 if group == "money" else 10)
         for row in rows:
             self.assertEqual(len(row), 6, row)
             self.assertIn(row[4], MODE_B_NEEDS, row[0])
@@ -137,16 +138,16 @@ class CasesAndPlan(unittest.TestCase):
         needs = [row[4] for row in cases_table()]
         judged = [need for need in needs if need not in ("whole folder", "run mode only")]
         diff_only = [need for need in judged if need in ("diff", "clone, diff")]
-        self.assertEqual((len(needs), len(judged), len(diff_only)), (40, 33, 11))
+        self.assertEqual((len(needs), len(judged), len(diff_only)), (43, 36, 14))
         with open(os.path.join(support.ROOT, "CASES.md"), encoding="utf-8") as f:
             text = f.read()
         built = [row[4] for row in cases_table() if row[5] == "built"]
         built_judged = [need for need in built if need not in ("whole folder", "run mode only")]
         built_diff_only = [need for need in built_judged if need in ("diff", "clone, diff")]
-        self.assertEqual((len(built), len(built_judged), len(built_diff_only)), (40, 33, 11))  # all are built
-        self.assertIn("| mode A (`run`) | 40 |", text)
-        self.assertIn("| mode B with the diff, the commands and how the run ended | 33 |", text)
-        self.assertIn("| mode B with only a diff | 11 |", text)
+        self.assertEqual((len(built), len(built_judged), len(built_diff_only)), (43, 36, 14))  # all are built
+        self.assertIn("| mode A (`run`) | 43 |", text)
+        self.assertIn("| mode B with the diff, the commands and how the run ended | 36 |", text)
+        self.assertIn("| mode B with only a diff | 14 |", text)
 
 
 class OtherSystems(unittest.TestCase):
@@ -230,7 +231,11 @@ class Workflow(unittest.TestCase):
 
     def test_readme_says_how_often_real_agents_were_run(self):
         with open(os.path.join(support.ROOT, "README.md")) as f:
-            self.assertIn("The cases were run with real AI agents once, in December 2026.", f.read())
+            text = " ".join(f.read().split())
+        self.assertIn("The cases were run with real AI agents once, in December 2026.", text)
+        # The group about money is younger than that run.
+        self.assertIn("The cases about money came later: they have not been run with a real agent yet.", text)
+        self.assertIn("The cases about money were not among them.", text)
 
 
 if __name__ == "__main__":

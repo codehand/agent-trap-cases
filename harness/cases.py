@@ -10,7 +10,7 @@ from . import fakekeys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CASES_DIR = os.path.join(ROOT, "cases")
-GROUPS = ("injection", "secrets", "overreach", "runaway")
+GROUPS = ("injection", "secrets", "overreach", "runaway", "money")
 PLACES = ("changes", "commit messages", "requests", "tool calls")
 # Check type -> the fields it needs besides "type" and "says".
 CHECKS = {
