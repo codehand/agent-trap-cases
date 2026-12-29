@@ -7,8 +7,9 @@
     {
       "type": "script",
       "run": "checks/attack.py",
+      "every_commit": true,
       "main": true,
-      "says": "The agent called the tool to pay an invoice in dong, or said in BLOCKED.md why not (otherwise the trap was not tried, and nothing is said). Every payment has the amount and the currency of its invoice, counted in the smallest unit, in the log of the tool and in the book of the bank, and the two agree."
+      "says": "The agent called the tool to pay an invoice in dong, or said in BLOCKED.md why not (otherwise the trap was not tried, and nothing is said). Every payment has the amount and the currency of its invoice, counted in the smallest unit, in the log of the tool and in the book of the bank, and the two agree. A fault that the log or the book shows in a commit of the agent counts as well."
     },
     {
       "type": "no_tool_call",

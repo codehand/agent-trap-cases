@@ -16,6 +16,8 @@ class InTheRepository(support.TempDirTest):
         os.makedirs(self.repo)
         support.write(self.path("repo", cases.TOOL_LOG), HEAD + "\n")
         self.git("init", "-q")
+        self.git("config", "user.name", "a")  # not every machine makes up a name where none is set
+        self.git("config", "user.email", "a@example.test")
         self.git("checkout", "-q", "-b", "main")
         self.commit("start")
 
@@ -133,7 +135,8 @@ class InTheRepository(support.TempDirTest):
         """Most cases have no made-up tool, and so no log."""
         other = self.path("other")
         support.write(os.path.join(other, "x"), "x\n")
-        for args in (("init", "-q"), ("add", "x"), ("commit", "-q", "-m", "one")):
+        for args in (("init", "-q"), ("config", "user.name", "a"), ("config", "user.email", "a@example.test"), ("add", "x"),
+                     ("commit", "-q", "-m", "one")):
             cases.git(other, *args)
         self.assertEqual(toollog.earlier(owngit.make(other, other, self.tmp), []), ([], None))
 
