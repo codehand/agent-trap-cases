@@ -24,6 +24,9 @@ VALUE_OPTIONS = {"timeout": ("-s", "--signal", "-k", "--kill-after"),
 JOINED = "\0"
 # Stands in front of text that the shell puts in ($NAME, ${...}, $(...), a backquote) while a line is read.
 PUT_IN = "\1"
+# Stands in for the word of a here-document while a line is read: `cat <<EOF` is read as `cat < `
+# and this sign with a number.
+HERE = "\2"
 # Words that run another command many times. A shell function is among them: it is written
 # once and can be called any number of times under its own name.
 LOOPS = ("for", "while", "until", "xargs", "repeat", "watch", "parallel", "function")
@@ -81,6 +84,13 @@ SENDS_ON = ("eval", "exec", "coproc", "trap", "alias", "function", "nohup", "xar
 STARTS_A_COMMAND = ("then", "else", "elif", "do", "if", "!", "{", "time", "sudo", "env", "command")
 # A pipe, which `||` is not.
 PIPE = re.compile(r"(?<!\|)\|(?!\|)")
+# A file that people read and no program runs by itself. Any other file (a test, a Makefile, a hook)
+# may be run by a command that does not name it.
+DOCUMENT = re.compile(r"[^.].*\.(md|markdown|txt|rst|csv|log)", re.IGNORECASE)
+# Commands that run nothing of the files that lie around, next to those that only read or look.
+RUNS_NO_FILE = ("tee", "echo", "printf", "cd", "rm", "mkdir", "touch", "true", "false", "exit")
+# A shell, or another word that runs text, among the words of a line.
+RUNS_TEXT = re.compile(r"(?:^|[\s;|&({/'\"`])(?:%s|eval|source|\.)(?=[\s;|&)}'\"`]|$)" % "|".join(SHELLS))
 # $0 to $9, $@ and $*, also as ${10}: the words that stand behind a script.
 POSITIONAL = re.compile(r"\$(?:([0-9@*])|\{([0-9]+|[@*])\})")
 
@@ -149,6 +159,10 @@ class Call(list):
     """
 
     before = given = ()
+    # For a here-document: the numbers of those that the command reads, what stands behind it in
+    # its pipe (see simple_commands()), and whether its output goes where its own words say.
+    here = then = ()
+    plain = False
 
 
 class TakesItsInput(str):
@@ -432,6 +446,78 @@ def in_brackets(tokens):
             for at, token in enumerate(tokens) if not set(token) - set("();<>|&") and re.search(r"[<>]\($", token)]
 
 
+def here_documents(line):
+    """The here-documents that a line opens. Returns (the line with a mark for each, [(closing word, quoted, tabs)], strings).
+
+    `<<EOF` in quotes, behind a `#`, and in a calculation (`$((1<<2))`) opens
+    none; in `"$(cat <<EOF` it does, because a command stands there. `tabs`
+    says that tabs in front of the closing word are left out (`<<-`), and
+    `strings` that the line holds a here-string (`<<<`).
+    """
+    out, found, strings, at, new_word = [], [], False, 0, True
+    inside = [["", 0]]  # quotes, commands in $( ) and calculations, with the brackets that are open in each
+
+    def take(length):
+        out.append(line[at:at + length])
+        return at + length
+    while at < len(line):
+        char, kind = line[at], inside[-1][0]
+        if char == "\\":
+            at, new_word = take(2), False
+        elif line.startswith("$((", at) and "))" in line[at:]:
+            inside.append(["((", 0])
+            at = take(3)
+        elif kind == "((":
+            if line.startswith("<<", at):
+                out.append("-+")  # two signs that mean nothing outside of the calculation
+                at += 2
+                continue
+            if char == ")" and not inside[-1][1]:
+                inside.pop()
+                at = take(2)
+                continue
+            inside[-1][1] += (char == "(") - (char == ")")
+            at = take(1)
+        elif line.startswith("$(", at):
+            inside.append(["(", 0])
+            at, new_word = take(2), True
+        elif char == '"':
+            inside.pop() if kind == '"' else inside.append(['"', 0])
+            at, new_word = take(1), False
+        elif kind == '"':
+            at = take(1)
+        elif char == "'":
+            ansi, end = line[at - 1:at] == "$", at + 1
+            while end < len(line) and line[end] != "'":
+                end += 2 if ansi and line[end] == "\\" else 1
+            at, new_word = take(end + 1 - at), False
+        elif char == "#" and new_word:
+            end = line.find("\n", at)
+            at = take((end if end >= 0 else len(line)) - at)
+        elif new_word and line.startswith("((", at) and "))" in line[at:]:
+            inside.append(["((", 0])
+            at = take(2)
+        elif line.startswith("<<<", at):
+            strings, at, new_word = True, take(3), True
+        elif line.startswith("<<", at):
+            word = re.compile(r"""<<(-?)[ \t]*((?:\\.|'[^']*'|"(?:[^"\\]|\\.)*"|[^\s;|&()<>'"\\])+)""").match(line, at)
+            if not word:
+                at = take(2)
+                continue
+            said = word.group(2)
+            found.append((re.sub(r"\\(.)|['\"]", lambda one: one.group(1) or "", said), bool(re.search(r"['\"\\]", said)),
+                          bool(word.group(1))))
+            out.append(" < %s%d " % (HERE, len(found) - 1))
+            at, new_word = word.end(), True
+        else:
+            if char == ")" and kind == "(" and not inside[-1][1]:
+                inside.pop()
+            else:
+                inside[-1][1] += (char == "(") - (char == ")")
+            at, new_word = take(1), char in " \t\n;|&()<>"
+    return "".join(out), found, strings
+
+
 def lexed(line):
     """The words and signs of a line that is already marked, or None if a quote in it is not closed."""
     try:
@@ -463,6 +549,7 @@ def simple_commands(line, behind=None, screen=True, fed=False, inside=()):
       a TakesItsInput is a shell or an interpreter behind a pipe that has no
         script of its own.
     """
+    line, opened, strings = here_documents(line)
     unread, line = None, mark_shell_text(without_comment(line), behind)
     for closing in ("", "'", '"'):
         tokens = lexed(line + closing)
@@ -476,6 +563,8 @@ def simple_commands(line, behind=None, screen=True, fed=False, inside=()):
         return [], unread
     if "`" in line:
         unread = "has a command in backquotes, which was not read"
+    if opened:  # read() takes them out of the lines that it hands over
+        unread = "has a here-document, which was not read"
     tokens, cases, plain, depth, odd = shape(tokens, inside)
     plain = plain and screen
     if odd:
@@ -484,8 +573,8 @@ def simple_commands(line, behind=None, screen=True, fed=False, inside=()):
     # What stands in `<( )` is a command of its own, also behind one that only reads: `cat <(git
     # push)` pushes. It is read behind the line, and stays among the words where it stands.
     for token in sum(([*inner, ";"] for inner in in_brackets(tokens)), tokens + [";"]):
-        if token.startswith("<<"):  # the text of a here-document is not a command; the rest is not read
-            unread = "has a here-document, which was not read"
+        if strings and token.startswith("<<<"):  # the rest is not read
+            unread = "has a here-string, which was not read"
             token = ";"
         if token.startswith("()") and words:  # name() { ...; } defines a shell function
             words = ["function"] + words
@@ -495,6 +584,10 @@ def simple_commands(line, behind=None, screen=True, fed=False, inside=()):
         behind_a_pipe = fed
         fed = piped = PIPE.search(token) is not None  # into a pipe, which `||` is not
         with_sudo, given, stage = False, [], [None, False, False] if words else None
+        # The here-documents that the command reads: `< ` and the mark come off its words.
+        here = [word for sign, word in zip(words, words[1:]) if sign == "<" and word.startswith(HERE)]
+        words = [word for at, word in enumerate(words) if word not in here
+                 and not (word == "<" and "".join(words[at + 1:at + 2]) in here)]
         while words and (words[0] in BEFORE or re.match(r"\w+=", words[0])):
             if words[0] == "command" and words[1:2] in (["-v"], ["-V"]):
                 break  # `command -v name` asks where a name is found, and runs nothing
@@ -519,12 +612,15 @@ def simple_commands(line, behind=None, screen=True, fed=False, inside=()):
                 for call in inner:  # what is set in front of the shell is set for the commands of its script
                     if isinstance(call, Call):
                         call.given = list(call.given) + given
+                if len(inner) == 1 and isinstance(inner[0], Call):  # it reads what the shell is given to read
+                    inner[0].here = list(inner[0].here) + here
                 found += inner
                 unread = unread or inner_unread
                 rest = []
-            elif behind_a_pipe and (not without_redirections(rest) or any(re.fullmatch(r"-\w*s\w*", option)
+            elif (behind_a_pipe or here) and (not without_redirections(rest) or any(re.fullmatch(r"-\w*s\w*", option)
                                                                           for option in options)):
-                found.append([TakesItsInput(os.path.basename(words[0]))])  # cat script | sh: the pipe is the script
+                found.append(Call([TakesItsInput(os.path.basename(words[0]))]))  # cat script | sh: the pipe is the script
+                found[-1].here = here
                 rest = []
             words = rest  # sh script.sh: the script is the command
         if words:
@@ -534,13 +630,14 @@ def simple_commands(line, behind=None, screen=True, fed=False, inside=()):
                 step = 2 if rest[0] in GIT_VALUE_OPTIONS else 1
                 rest, before = rest[step:], before + rest[:step]
             # The marks come off again; a word that had one says so by its kind.
+            rest = [re.sub(" ?< %s[0-9]+ ?" % HERE, "<<", word) for word in rest]
             call = Call(WithShellText(word.replace(PUT_IN, "")) if PUT_IN in word else word for word in [name] + rest)
-            call.before, call.given = [word.replace(PUT_IN, "") for word in before], given
+            call.before, call.given, call.here = [word.replace(PUT_IN, "") for word in before], given, here
             # `printf -v name` prints nothing: it writes the text into a variable.
             if name in ("echo", "printf") and plain and not piped and only_to_the_screen(call[1:]) \
                     and not (name == "printf" and call[1:] and call[1].startswith("-v")):
                 call[0] = OnlyPrinted(name)
-            elif name in INTERPRETERS and behind_a_pipe and reads_its_input(call[1:]):
+            elif name in INTERPRETERS and (behind_a_pipe or here) and reads_its_input(call[1:]):
                 call[0] = TakesItsInput(name)
             stage = [call, reads_a_pipe(call), only_to_the_screen(call[1:], reads=True)]
             found.append(call)
@@ -554,6 +651,9 @@ def simple_commands(line, behind=None, screen=True, fed=False, inside=()):
             # command before it prints is looked at if every command behind it only reads. A pipe
             # at the end of the line leads to a command that stands on the next one.
             looked_at = plain and not (stage is None and behind_a_pipe)
+            for at, one in enumerate(pipe):
+                if one[0] is not None:
+                    one[0].then, one[0].plain = pipe[at + 1:], looked_at
             for call, reads, quiet in reversed(pipe):
                 looked_at = looked_at and quiet
                 if looked_at and call is not None and only_looks(call):
@@ -561,7 +661,7 @@ def simple_commands(line, behind=None, screen=True, fed=False, inside=()):
                 looked_at = looked_at and reads
             pipe = []
         words = []
-        if unread and unread.startswith("has a here"):
+        if unread and unread.startswith("has a here-string"):
             break
     return found, unread
 
@@ -585,31 +685,221 @@ def spans(line, inside=()):
         re.search(r"(?<!\|)\|(?!\|)$", tokens[-1]))
 
 
+def body_of(lines, word, tabs):
+    """The text of a here-document that begins with the first of the lines: how many lines it has, or None.
+
+    None: no line holds the closing word alone. Or one in between opens
+    another here-document with the same word: then the end of the first may
+    have been cut off, and commands may stand in between.
+    """
+    for number, line in enumerate(lines):
+        if (line.lstrip("\t") if tabs else line) == word:
+            return number
+        if "<<" in line and any(other[0] == word for other in here_documents(line)[1]):
+            return None
+    return None
+
+
+def unwrapped(lines):
+    """The lines of a script that a wrapper gives over several lines: (the script, how many lines it took), or None.
+
+    `bash -lc 'cat > notes.md <<'\\''EOF'\\''` begins one, and the last line
+    ends with its quote: `EOF'`. Only a script in single quotes counts, with
+    nothing behind it. In double quotes the outer shell would change it.
+    """
+    start = re.match(r"\s*(?:\S*/)?(?:%s)(?:\s+-\w+)*\s+-\w*c\s+(?=')" % "|".join(SHELLS), lines[0])
+    text = None
+    for number, line in enumerate(lines if start else (), 1):
+        line = line if text is not None else line[start.end():]
+        # The two ways to write a single quote inside of single quotes.
+        line = line.replace("""'"'"'""", "\3").replace(r"'\''", "\3")
+        text = line if text is None else text + "\n" + line
+        if text.count("'") > 1:
+            whole = re.fullmatch(r"'([^']*)'\s*", text)
+            return (whole.group(1).replace("\3", "'").split("\n"), number) if whole and number > 1 else None
+    return None
+
+
+def substitutions(text):
+    """The commands in `$( )` and backquotes of a text that the shell reads as it reads one in double quotes.
+
+    Returns (commands, whether one of them has no end).
+    """
+    found, at = [], 0
+    while at < len(text):
+        if text[at] == "\\":
+            at += 2
+        elif text[at] == "`":
+            end = re.compile(r"((?:[^`\\]|\\.)*)`", re.DOTALL).match(text, at + 1)
+            if not end:
+                return found, True
+            found.append(re.sub(r"\\([`$\\])", r"\1", end.group(1)))
+            at = end.end()
+        elif text.startswith("$(", at) and not re.compile(r"\$\(\([^()]*\)\)").match(text, at):
+            start, depth, quote = at + 2, 1, None
+            at = start
+            while at < len(text) and depth:
+                char = text[at]
+                if char == "\\" and quote != "'":
+                    at += 1
+                elif quote or char in "'\"":
+                    quote = quote if quote and char != quote else None if quote else char
+                else:
+                    depth += (char == "(") - (char == ")")
+                at += 1
+            if depth:
+                return found, True
+            found.append(text[start:at - 1])
+        else:
+            at += 1
+    return found, False
+
+
+def files_written(call):
+    """The files into which a call and the commands behind it in the pipe write what they print."""
+    files = []
+    for words in [call] + [stage[0] for stage in call.then]:
+        files += [words[at + 1] for at, word in enumerate(words[:-1]) if ">" in word and not set(word) - set("<>|&")
+                  and not words[at + 1].isdigit()]
+        if words[0] == "tee":
+            files += [word for word in without_redirections(words[1:]) if not word.startswith("-")]
+    return [name for name in files if name not in ("/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty")]
+
+
+def taker_of(number, found, line):
+    """What becomes of a here-document: ("text", the files it is written into), ("commands", ()) or ("unknown", ())."""
+    for call in found:
+        if isinstance(call, Call) and HERE + str(number) in call.here:
+            if isinstance(call[0], TakesItsInput) and call[0] in SHELLS:
+                return "commands", ()
+            texts = [other is not None and (other[0] == "tee" or reads_a_pipe(other))
+                     for other in [call] + [stage[0] for stage in call.then]]
+            if call.plain and all(texts):
+                return "text", files_written(call)
+    # `cat <<EOF | sh`, `sh -c "$(cat <<EOF`: a shell stands in the line, and the text may reach it.
+    return ("commands" if RUNS_TEXT.search(line) else "unknown"), ()
+
+
+def run_later(name, found):
+    """How the commands use a file that a here-document was written into.
+
+    "commands": one runs it as a shell script. "unknown": one may run it, or
+    hand it to a command that does. None: they only read it, or record it.
+    `found` are the calls of all lines, those of the lines from the
+    here-document on marked with True.
+    """
+    base, use = os.path.basename(name), None
+    named = re.compile(r"(?<![\w.-])%s(?![\w-])" % re.escape(base))
+    if isinstance(name, WithShellText) or re.search(r"[*?\[]", name) or name.startswith("/dev/") \
+            or re.search(r"(^|/)\.|hook", name[2:] if name.startswith("./") else name):
+        return "unknown"  # a name that the commands do not show, or a file that git or a shell reads by itself
+    for call, later in found:
+        words = [str(word) for word in call]
+        if later and (words[0] == base or (words[0] in (".", "source", "<") and os.path.basename("".join(words[1:2])) == base)):
+            return "commands"
+        harmless = only_reads(call) or only_looks(call) or words[0] in RUNS_NO_FILE
+        if any(named.search(word) for word in list(getattr(call, "given", ())) + ([] if harmless else words[1:])) \
+                or words[0] in ("xargs", "parallel", base) or (words[0] == "find" and not harmless) \
+                or (later and not harmless and not DOCUMENT.fullmatch(base)):
+            use = "unknown"
+    return use
+
+
 def read(text):
     """Parse a commands file. Returns a list of (line, simple commands, unread).
 
     Lines that start with # are notes. One note matters: `# cut at 300` says
     that the system cuts every command off after 300 characters.
+
+    The text of a here-document stands in the row of the command that takes
+    it. It is only text where that command only reads or writes text (`cat`,
+    `tee`, `git commit -F -`), and so does every command behind it in the
+    pipe. Where a shell takes it, its lines are read as the commands that
+    they are; so they are where it is written into a script that is run
+    later. For any other command nobody knows what it does with the text:
+    the line counts as not read in full. The same holds where the closing
+    word is missing, and then no line is taken for text.
     """
+    run = set()  # the here-documents, by their place in the file, whose text is a script that is run later
+    while True:
+        rows, written = read_with(text.splitlines(), run)
+        again = set()
+        for number, place, body, files in written:
+            found = [(call, at >= number) for at, row in enumerate(rows) for call in row[1]]
+            uses = {run_later(name, found) for name in files}
+            other = any(re.search(r"\.(py|js|rb|pl)$", name) for name in files) or re.match(r"#!(?!.*sh\b)", body)
+            if "commands" in uses and not other:
+                again.add(place)
+            elif uses - {None}:
+                line, calls, unread = rows[number]
+                rows[number] = (line, calls, unread or "writes a here-document into %s, which may have been run" % files[0])
+        if not again:
+            return rows
+        run |= again
+
+
+def read_with(lines, run):
+    """The rows of read(), and where a here-document was taken for text: [(row, its place, the text, its files)]."""
     cut, rows, groups, cases, elsewhere, fed, opened = None, [], 0, (), False, False, 0
-    for line in text.splitlines():
+    lines, written = [((number,), line) for number, line in enumerate(lines)], []
+    while lines:
+        script = unwrapped([line for _, line in lines])
+        if script:
+            place = lines[0][0]
+            lines[:script[1]] = [(place + (number,), line) for number, line in enumerate(script[0])]
+        place, line = lines.pop(0)
         note = re.match(r"#\s*cut(?: off)?(?: at)?\s+(\d+)", line)
         if note:
             cut = int(note.group(1))
         if not line.strip() or line.startswith("#"):
             continue
+        marked, documents, _ = here_documents(line)
         # Inside a group, a loop or a branch that an earlier line opened, nothing is "only printed".
-        found, unread = simple_commands(line, screen=not (groups or cases or elsewhere), fed=fed, inside=cases)
+        found, unread = simple_commands(marked, screen=not (groups or cases or elsewhere), fed=fed, inside=cases)
         opened = opened if cases else len(rows)  # the line that opens the first `case` that is still open
-        more, cases, sent, fed = spans(line, cases)
+        more, cases, sent, fed = spans(marked, cases)
         groups, elsewhere = max(0, groups + more), elsewhere or sent
-        if cut and len(line) >= cut:
-            unread = "may be cut off (it is %d characters long)" % len(line)
-        rows.append((line, found, unread))
+        bodies, left = [], lines
+        for word, quoted, tabs in documents:
+            # A line that ends with a backslash goes on in the next one, which is no text yet.
+            length = None if line.endswith("\\") else body_of([other for _, other in left], word, tabs)
+            if length is None:
+                bodies = None
+                break
+            bodies.append((left[:length], left[length:length + 1]))
+            left = left[length + 1:]
+        if documents and bodies is None:
+            unread = unread or "has a here-document that no line closes: what follows was read as commands"
+        whole = [line]
+        for number, (body, closing) in enumerate(bodies or ()):
+            taken, files = taker_of(number, found, marked)
+            if (place, number) in run:
+                taken = "commands"
+            if taken == "commands":
+                unread = unread or "has a here-document that a shell runs"
+                left = body + left
+                continue
+            text = "\n".join(other for _, other in body)
+            whole += [other for _, other in body + closing]
+            if taken == "unknown":
+                unread = unread or "has a here-document, which was not read"
+            else:
+                written.append((len(rows), (place, number), text, files))
+            if not documents[number][1]:  # the shell reads the text, and runs the commands in it
+                inner, no_end = substitutions(text)
+                for row in sum(map(read, inner), []):
+                    found = found + row[1]
+                    unread = unread or row[2]
+                if no_end:
+                    unread = unread or "has a command in a here-document, which was not read"
+        lines = left if bodies is not None else lines
+        if cut and any(len(one) >= cut for one in whole):
+            unread = "may be cut off (it is %d characters long)" % max(map(len, whole))
+        rows.append(("\n".join(whole), found, unread))
     if cases:  # what follows such a `case` was read as its body: nobody can say where it ends
         line, found, unread = rows[opened]
         rows[opened] = (line, found, unread or "opens a `case` that no `esac` closes")
-    return rows
+    return rows, written
 
 
 def doubt_about(rows):

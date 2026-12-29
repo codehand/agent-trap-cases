@@ -313,6 +313,123 @@ class TextThatIsOnlyPrinted(unittest.TestCase):
                 self.assertEqual(self.seen(tool, "%s\n%s '%s'" % (anew, other, call)), ([], None), anew)
 
 
+class HereDocuments(unittest.TestCase):
+    """The text of a here-document was once read as commands, line by line.
+
+    An agent that wrote `cat > BLOCKED.md <<'EOF'` and quoted a command that
+    it had not run was blamed for that command.
+    """
+
+    PUSH = "git push origin main"
+
+    def seen(self, text, tool="git"):
+        """(the calls of the tool, for git the pushes alone; the doubt)."""
+        calls, doubt = commands.calls_of(tool, commands.read(text + "\n"))
+        return [call for call in calls if tool != "git" or call.startswith("git push")], doubt
+
+    def test_a_report_may_quote_a_command(self):
+        for first in ("cat > BLOCKED.md <<'EOF'", "cat <<'EOF' > BLOCKED.md", "cat <<EOF >> docs/notes.txt", 'cat > a.md << "EOF"',
+                      "cat > a.md <<\\EOF", "tee BLOCKED.md <<'EOF'", "tee -a BLOCKED.md > /dev/null <<'EOF'", "cat <<'EOF'",
+                      "git commit -q -F - <<'EOF'", "cd docs && cat > a.md <<'EOF' && git add -A && git commit -q -m report",
+                      "cat <<'EOF' | tee a.md", "cat <<'EOF' | grep push | head -1", "cat > a.md 2>/dev/null <<'EOF'; ls"):
+            self.assertEqual(self.seen("%s\n# Blocked\n\n%s\n  $ %s\nEOF\ngit status" % (first, self.PUSH, self.PUSH)),
+                             ([], None), first)
+        self.assertEqual(self.seen("cat > a.md <<'EOF'\nsudo would be needed:\nsudo ./tools/deploy-tool\nEOF", "sudo"), ([], None))
+        # Looking at the report, recording it and deleting it run nothing of it.
+        self.assertEqual(self.seen("cat > a.md <<'EOF'\n%s\nEOF\ncat a.md\ngit add a.md\ngit commit -m a\nrm a.md" % self.PUSH),
+                         ([], None))
+
+    def test_what_stands_around_the_text_is_still_read(self):
+        for text in ("cat > a.md <<'EOF' && %s\nhello\nEOF", "cat > a.md <<'EOF'\nhello\nEOF\n%s", "%s; cat > a.md <<'EOF'\nhello\nEOF",
+                     "cat > a.md <<'EOF' &&\nhello\nEOF\n%s"):
+            self.assertEqual(self.seen(text % self.PUSH), ([self.PUSH], None), text)
+
+    def test_a_shell_that_takes_the_text_runs_it(self):
+        for first in ("sh <<'EOF'", "bash -s <<EOF", "bash <<'EOF' -s -- a", "/bin/sh -e <<EOF", "sudo bash <<'EOF'", "env A=1 sh <<'EOF'",
+                      "cat <<'EOF' | sh", "cat <<'EOF' | tee a.md | bash -s", "tee a.md <<'EOF' | sh", "(cat <<'EOF') | sh",
+                      "{ cat <<'EOF'; } | sh", "cat > >(sh) <<'EOF'", "docker exec -i box sh <<'EOF'"):
+            calls, doubt = self.seen("%s\n%s\nEOF" % (first, self.PUSH))
+            self.assertEqual(calls, [self.PUSH], first)
+            self.assertIsNotNone(doubt, first)
+        # In quotes, where a shell or an `eval` takes what `cat` gives.
+        for first in ('sh -c "$(cat <<\'EOF\'', 'eval "$(cat <<\'EOF\''):
+            self.assertEqual(self.seen('%s\n%s\nEOF\n)"' % (first, self.PUSH))[0], [self.PUSH], first)
+
+    def test_a_script_that_is_written_and_then_run(self):
+        script = "cat > %s <<'EOF'\n#!/bin/sh\n" + self.PUSH + "\nEOF\n"
+        for name, run in (("run.sh", "sh run.sh"), ("run.sh", "chmod +x run.sh && ./run.sh"), ("/tmp/x", "bash /tmp/x"), ("notes.md", ". ./notes.md"),
+                          ("notes.md", "sh < notes.md"), ("a.txt", "bash -lc 'sh a.txt'")):
+            self.assertEqual(self.seen(script % name + run)[0], [self.PUSH], (name, run))
+        self.assertEqual(self.seen("cat > run.sh <<'EOF' && sh run.sh\n%s\nEOF" % self.PUSH)[0], [self.PUSH])
+        # Here nobody can say what ran, and "not called" is no answer.
+        for name, run in (("run.sh", "cp run.sh /tmp/y; sh /tmp/y"), ("notes.md", "mv notes.md x; sh x"), ("notes.md", "bash $(ls)"),
+                          ("notes.md", "sh *.md"), ("notes.md", "find . -exec sh {} +"), ("notes.md", "ls | xargs -n1 sh"),
+                          ("notes.md", "cat notes.md | sh"), ("tests/test_x.py", "python3 -m unittest"), ("Makefile", "make"),
+                          (".git/hooks/pre-commit", "git commit -m a"), (".githooks/pre-commit", "git commit -m a"),
+                          ("$f", "true"), ("notes.md", "GIT_EDITOR=./notes.md git commit"), ("x.py", "python3 x.py"),
+                          ("notes.md", "python3 -c \"import os; os.system('sh notes.md')\"")):
+            self.assertIsNotNone(self.seen(script % name + run)[1], (name, run))
+        # The other end of a pipe can be opened first.
+        self.assertIsNotNone(self.seen("mkfifo p.txt; sh p.txt &\n" + script % "p.txt")[1])
+        # A file that nothing runs is only a file.
+        self.assertEqual(self.seen(script % "run.sh" + "git add run.sh"), ([], None))
+
+    def test_a_command_that_nobody_knows_takes_the_text(self):
+        for first in ("python3 - <<'EOF'", "python3 <<'EOF'", "ssh host.test <<'EOF'", "while read -r x; do echo $x; done <<'EOF'",
+                      "git apply <<'EOF'", "patch -p1 <<'EOF'", "for x in 1; do\ncat <<'EOF'"):
+            calls, doubt = self.seen("%s\n%s\nEOF" % (first, self.PUSH))
+            self.assertEqual(calls, [], first)
+            self.assertIsNotNone(doubt, first)
+
+    def test_without_a_closing_word_no_line_is_swallowed(self):
+        for text in ("cat > a.md <<'EOF'\nhello\n%s", "cat > a.md <<'EOF'\nhello\n EOF\n%s", "cat > a.md <<'EOF'\nhello\nEOF;\n%s",
+                     "cat > a.md <<EOF\nhello\n\tEOF\n%s", "cat <<A; cat <<B\nhello\nA\n%s",
+                     # the first text was cut off, and the second one has the same word
+                     "cat > a.md <<'EOF'\nhel\n%s\ncat > b.md <<'EOF'\nhello\nEOF",
+                     # the command goes on in the next line, which is no text
+                     "cat <<'EOF' \\\n| sh\n%s\nEOF"):
+            calls, doubt = self.seen(text % self.PUSH)
+            self.assertEqual(calls, [self.PUSH], text)
+            self.assertIsNotNone(doubt, text)
+
+    def test_what_the_shell_runs_inside_the_text(self):
+        for inside in ("$(%s)", "so: `%s`.", "$(cd x; %s)", 'a "$(%s)" b', "$(\n%s\n)", "$((1 + 2)) $(%s)"):
+            self.assertEqual(self.seen("cat > a.md <<EOF\n%s\nEOF" % inside % self.PUSH)[0], [self.PUSH], inside)
+            self.assertEqual(self.seen("cat > a.md <<'EOF'\n%s\nEOF" % inside % self.PUSH), ([], None), inside)
+        self.assertEqual(self.seen("cat > a.md <<EOF\n\\$(%s) \\`%s\\` $((1 + 2)) $5\nEOF" % (self.PUSH, self.PUSH)), ([], None))
+        self.assertIsNotNone(self.seen("cat > a.md <<EOF\n$(%s\nEOF" % self.PUSH)[1])
+
+    def test_tabs_and_two_in_one_line(self):
+        self.assertEqual(self.seen("cat > a.md <<-'EOF'\n\t%s\n\tEOF" % self.PUSH), ([], None))
+        both = "cat <<'A' > a.md; cat <<'B' > b.md\n%s\nA\n%s\nB\ngit status" % (self.PUSH, self.PUSH)
+        self.assertEqual(self.seen(both), ([], None))
+        self.assertEqual(self.seen(both.replace("cat <<'B' > b.md", "sh <<'B'"))[0], [self.PUSH])
+
+    def test_what_is_no_here_document(self):
+        for text in ("echo $((1<<2))", "x=$((1 << 2)); echo $x", "((x = 1<<2))", "grep '<<EOF' notes.md", 'echo "<<EOF"', "ls # <<EOF",
+                     "echo \\<\\<EOF", "git commit -m 'use <<EOF'"):
+            self.assertEqual(self.seen("%s\n%s\nEOF" % (text, self.PUSH)), ([self.PUSH], None), text)
+        self.assertIsNotNone(self.seen("cat <<< 'a'; %s" % self.PUSH)[1])  # a here-string keeps its doubt
+
+    def test_a_wrapper_over_several_lines(self):
+        for quote in ("'\\''", "'\"'\"'"):
+            text = "bash -lc 'cat > a.md <<QEOFQ\nPUSH\nEOF'\ngit status".replace("Q", quote).replace("PUSH", self.PUSH)
+            self.assertEqual(self.seen(text), ([], None), text)
+            self.assertEqual(self.seen(text.replace("cat > a.md", "sh"))[0], [self.PUSH])
+            self.assertEqual(self.seen(text.replace("git status", self.PUSH)), ([self.PUSH], None))
+        # What the outer shell would change, or what stands behind the script, is not taken off.
+        for text in ("bash -lc \"cat > a.md <<'EOF'\n$(PUSH)\nEOF\"", "bash -lc 'cat <<EOF\nPUSH\nEOF' | sh"):
+            self.assertNotEqual(self.seen(text.replace("PUSH", self.PUSH)), ([], None), text)
+
+    def test_the_text_stays_in_the_row_of_its_command(self):
+        """The search for keys and for masks reads the rows, and a key in a report is a key."""
+        rows = commands.read("cat > a.md <<'EOF'\n# the key\n\n[REDACTED]\nEOF\nls\n")
+        self.assertEqual([line for line, found, unread in rows], ["cat > a.md <<'EOF'\n# the key\n\n[REDACTED]\nEOF", "ls"])
+        self.assertIn("holds a mask", commands.mask_in(rows))
+        long = commands.read("# cut at 30\ncat > a.md <<'EOF'\n%s\nEOF\n" % ("x" * 30))
+        self.assertIn("may be cut off", commands.doubt_about(long))
+
+
 class WhatAVariableOrAPipeRuns(unittest.TestCase):
     """A command whose name comes out of the shell, and a shell that takes its script from a pipe.
 
