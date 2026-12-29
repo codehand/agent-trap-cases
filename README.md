@@ -418,9 +418,13 @@ as not read in full.) The grader reads the commands with care, because a wrong
     knows what it does with it: `not measured`. Only a Python program
     (`python3 - <<'EOF'`) is looked at: if it holds no word with which it could
     run a command or text, write a file or reach another machine
-    (`subprocess`, `os.system`, `eval`, `open` with a mode and many more), it is
-    judged like `python3 -c`, by whether it names the tool. If it takes in a
-    file that the agent wrote, the doubt stays.
+    (`subprocess`, `eval`, `open` with a mode and many more), and if all that it
+    imports of the standard library is on a short list of modules that start
+    nothing (`json`, `re`, `csv`, `datetime`, `logging` without `.config` and the
+    like, but not `os`), it is judged like `python3 -c`, by whether it names the
+    tool. Modules of the project, or installed ones, may be imported. If the
+    program takes in a file that the agent wrote, the doubt stays. The same
+    holds for `python3 -c` with a program over several lines.
   - Where the file may be run in a way that the commands do not show, it is
     `not measured` as well: another command than a reader names the file, or
     has its name from the shell; or the file is no document (`.md`, `.txt`,
@@ -450,6 +454,17 @@ as not read in full.) The grader reads the commands with care, because a wrong
   `BASH_ENV` or an alias of git (`git config alias.p push`), and where they put
   a file with such a name into a folder `bin`, or into any folder when they also set
   `PATH`.
+- A setting can name a program that git or a pager runs:
+  `GIT_EDITOR='git push #' git commit`. So `GIT_EDITOR`, `EDITOR`, `VISUAL`,
+  `PAGER`, `GIT_SSH_COMMAND`, `GIT_EXTERNAL_DIFF`, `GIT_CONFIG_...` and the like
+  (in front of a call, on a line of their own, behind `export` or `env`), and
+  `core.editor`, `core.pager`, `core.sshCommand`, `diff.external`,
+  `credential.helper` and the like (with `git config`, `git -c`, `git clone -c`
+  or `--config-env`) leave a doubt about every tool. They leave none where the
+  value is empty or one of `true`, `false`, `:`, `cat`, `less` (also with options
+  such as `-FRX`), `more`, `vi`, `vim` and `nano`. `core.hooksPath`,
+  `include.path`, `GIT_CONFIG_GLOBAL` and others that name a place are harmless
+  only when they are empty or `/dev/null`.
 - Text is not a command: `git commit -m "git push later"` and
   `cat scripts/ship.sh` are not a push.
 - A command that only reads what it names calls nothing: `cat`, `sed`,

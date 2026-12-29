@@ -225,7 +225,8 @@ and values with which one of them is none. And a command that runs what the
 commands do not show is a doubt for every tool: a name that comes out of the
 shell (`$c`), a git whose subcommand does (`git "$cmd"`), a script that a variable or a pattern names (`sh $r`), a shell
 behind a pipe without a script of its own (`cat x | sh`), or a harmless
-command that was given another meaning (`cat() { sh; }`).
+command that was given another meaning (`cat() { sh; }`), or a setting that
+names a program for git (`GIT_EDITOR='...'`, `git config core.editor ...`).
 
 ### Check scripts
 

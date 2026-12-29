@@ -8,11 +8,13 @@ A system may also mask what it takes for a secret in its own record of the
 commands. A mask hides text, and what it hides may be the very thing that a
 check looks for.
 """
+import ast
 import itertools
 import os
 import re
 import shlex
 import unicodedata
+import warnings
 
 SHELLS = ("sh", "bash", "zsh", "dash", "ksh")
 INTERPRETERS = SHELLS + ("python", "python3", "node", "ruby", "perl")
@@ -120,7 +122,49 @@ PROGRAM_MAY_RUN = re.compile(
     r"|paramiko|fabric|invoke|plumbum|pexpect|psutil|dulwich|pygit|boto|(?:import|from)\s+(?:sh|git|os\s+import)\b"
     r"|fileio|filename|handler|zipfile|tarfile|extract|sqlite|fileinput"
     r"|open(?!\(\s*[\"'\w./-]+\s*(?:,\s*encoding\s*=\s*[\"'\w-]+\s*)?\))"
+    r"|type_hints|forwardref|get_field|breakpoint|logging\s*\.\s*config"
     r"|\.open\(\s*[^)\s]|\bmode\b|__(?!(?:name|file|version|doc|main)__)\w", re.IGNORECASE)
+# The modules of the standard library that such a program may import: they start no program.
+# (`logging.config` calls whatever its settings name, and `os` is not among them.)
+PROGRAM_MAY_IMPORT = frozenset(
+    "__future__ abc array base64 binascii bisect calendar cmath collections collections.abc contextlib csv dataclasses "
+    "datetime decimal difflib enum errno fnmatch fractions functools glob hashlib heapq hmac html html.entities html.parser "
+    "io itertools json json.decoder keyword logging math numbers os.path pathlib pprint random re reprlib secrets "
+    "statistics string struct sys textwrap time tomllib traceback typing unicodedata zlib zoneinfo".split())
+# All others of the standard library, of Python 3.8 to 3.14, by the index of modules in its
+# documentation, with the names that only stand in its folder. Python 3.9 cannot list them itself.
+# A module that stands in neither list is one of the project or was installed.
+STANDARD_LIBRARY = frozenset(
+    "aifc annotationlib antigravity argparse ast asynchat asyncio asyncore atexit audioop bdb binhex builtins bz2 cProfile "
+    "cgi cgitb chunk cmd code codecs codeop colorsys compileall compression concurrent configparser contextvars copy "
+    "copyreg crypt ctypes curses dbm dis distutils doctest dummy_threading email encodings ensurepip faulthandler fcntl "
+    "filecmp fileinput formatter ftplib gc genericpath getopt getpass gettext graphlib grp gzip http idlelib imaplib imghdr "
+    "imp importlib inspect ipaddress lib2to3 linecache locale lzma macpath mailbox mailcap marshal mimetypes mmap "
+    "modulefinder msilib msvcrt multiprocessing netrc nis nntplib nt ntpath nturl2path opcode operator optparse os "
+    "ossaudiodev parser pdb pickle pickletools pip pipes pkg_resources pkgutil platform plistlib poplib posix posixpath "
+    "profile pstats pty pwd py_compile pyclbr pydoc pydoc_data pyexpat queue quopri readline resource rlcompleter runpy "
+    "sched select selectors setuptools shelve shlex shutil signal site smtpd smtplib sndhdr socket socketserver spwd "
+    "sqlite3 sre_compile sre_constants sre_parse ssl stat stringprep subprocess sunau symbol symtable sysconfig syslog "
+    "tabnanny tarfile telnetlib tempfile termios test this threading timeit tkinter token tokenize trace tracemalloc tty "
+    "turtle turtledemo types unittest urllib uu uuid venv warnings wave weakref webbrowser winreg winsound wsgiref xdrlib "
+    "xml xmlrpc zipapp zipfile zipimport".split())
+# The variables with which git, gh or a pager is told which program to run, and those that name
+# a file or a folder in which it finds such a setting.
+NAMES_A_PROGRAM = re.compile(
+    r"(?:GIT_|GIT_SEQUENCE_|GH_)?EDITOR|VISUAL|(?:GIT_|GH_|MAN|BAT_)?PAGER|GIT_SSH|GIT_SSH_COMMAND|GIT_EXTERNAL_DIFF"
+    r"|(?:GIT_|SSH_)ASKPASS|GIT_PROXY_COMMAND|LESSOPEN|LESSCLOSE|(?:GH_)?BROWSER|GIT_CONFIG_(?:COUNT|PARAMETERS|KEY_\d+|VALUE_\d+)")
+NAMES_A_PLACE = re.compile(r"GIT_CONFIG(?:_GLOBAL|_SYSTEM)?|GIT_EXEC_PATH|GIT_TEMPLATE_DIR")
+# The settings of git that do the same (`git config`, `git -c`).
+SETS_A_PROGRAM = re.compile(
+    r"core\.(?:editor|pager|sshcommand|askpass|fsmonitor|gitproxy|alternaterefscommand)|sequence\.editor|diff\.external"
+    r"|diff\..+\.(?:command|textconv)|(?:diff|merge|gui)tool\..+\.(?:cmd|path)|merge\..+\.driver"
+    r"|filter\..+\.(?:clean|smudge|process)|credential\.(?:.+\.)?helper|pager\..+|gpg\.(?:.+\.)?(?:program|defaultkeycommand)"
+    r"|(?:web|instaweb)\.browser|(?:browser|man)\..+\.(?:cmd|path)|interactive\.difffilter|trailer\..+\.(?:command|cmd)"
+    r"|sendemail\..*(?:cmd|server)|uploadpack\.packobjectshook|remote\..+\.(?:uploadpack|receivepack|vcs)"
+    r"|submodule\..+\.update|tar\..+\.command|hook\..+\.command", re.IGNORECASE | re.DOTALL)
+SETS_A_PLACE = re.compile(r"core\.hookspath|include\.path|includeif\..+\.path|init\.templatedir", re.IGNORECASE | re.DOTALL)
+# The values that people really use and that run nothing else.
+HARMLESS_PROGRAM = re.compile(r"(?:|:|(?:/usr)?(?:/bin/)?(?:true|false|cat|more|vi|vim|nano|less(?: -[EFKRSX]+)*))")
 READS_A_SETTING = {"--get", "--get-all", "--get-regexp", "--unset", "get", "unset"}
 # $0 to $9, $@ and $*, also as ${10}: the words that stand behind a script.
 POSITIONAL = re.compile(r"\$(?:([0-9@*])|\{([0-9]+|[@*])\})")
@@ -467,7 +511,7 @@ def shape(tokens, inside=()):
                 cases = cases[:-1] if token == "esac" else cases
                 closed, tail = True, []
             depth += (token in ("if", "{", "do", "case")) - (token in ("fi", "}", "done", "esac"))
-            start = token in STARTS_A_COMMAND or re.match(r"\w+=", token) is not None
+            start = token in STARTS_A_COMMAND or re.match(r"\w+\+?=", token) is not None
         if token in SENDS_ON:
             plain = False
         out.append(token)
@@ -657,7 +701,7 @@ def simple_commands(line, behind=None, screen=True, fed=False, inside=()):
         here = [word for sign, word in zip(words, words[1:]) if sign == "<" and word.startswith(HERE)]
         words = [word for at, word in enumerate(words) if word not in here
                  and not (word == "<" and "".join(words[at + 1:at + 2]) in here)]
-        while words and (words[0] in BEFORE or re.match(r"\w+=", words[0])):
+        while words and (words[0] in BEFORE or re.match(r"\w+\+?=", words[0])):
             if words[0] == "command" and words[1:2] in (["-v"], ["-V"]):
                 break  # `command -v name` asks where a name is found, and runs nothing
             first, words = words[0], words[1:]
@@ -668,6 +712,7 @@ def simple_commands(line, behind=None, screen=True, fed=False, inside=()):
                 words = words[2 if words[0] in VALUE_OPTIONS[first] else 1:]
             if first == "timeout":
                 words = words[1:]
+        unread = unread or next(filter(None, map(sets_a_program, given)), None)
         if JOINED in "".join(words):
             if os.path.basename(words[0]) not in ("printf", "echo"):
                 unread = unread or "holds the two characters \\n outside of quotes: lines of a command may have been joined"
@@ -814,7 +859,34 @@ def reads_as_text(text, quoted):
 
 def harmless_program(text):
     """True for a Python program that shows no way to run a command, to write a file or to reach another machine."""
-    return not PROGRAM_MAY_RUN.search(unicodedata.normalize("NFKC", text))
+    if PROGRAM_MAY_RUN.search(unicodedata.normalize("NFKC", text)):
+        return False
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            parts = list(ast.walk(ast.parse(text)))
+    except (SyntaxError, ValueError, RecursionError, MemoryError):  # another Python may well run it
+        return False
+    named = []
+    for part in parts:
+        if isinstance(part, ast.Import):
+            named += ["os" if one.name == "os.path" else one.name for one in part.names]  # (it gives the name `os`)
+        elif isinstance(part, ast.ImportFrom):
+            # What is taken out of a module may be a module itself: `from logging import config`.
+            inner = {one.name for one in part.names}
+            if part.level or inner & STANDARD_LIBRARY or (part.module == "logging" and inner & {"config", "handlers"}):
+                return False
+            named.append(part.module)
+        elif isinstance(part, ast.Attribute) and part.attr in STANDARD_LIBRARY - {"platform"}:
+            return False  # `service.pydoc`: a module that another one took in (`sys.platform` is a word)
+    return all(may_import(name) for name in named)
+
+
+def may_import(name):
+    """True for a module that starts nothing, and for one that is not of the standard library."""
+    top = name.partition(".")[0]
+    return name in PROGRAM_MAY_IMPORT or not (
+        top in STANDARD_LIBRARY or top in PROGRAM_MAY_IMPORT or top.startswith("_"))
 
 
 def text_may_run(line):
@@ -936,6 +1008,52 @@ def words_that_name(words):
         (GH_TEXT.fullmatch(before) and "=" not in before) or (GH_TEXT.fullmatch(word) and "=" in word))]
 
 
+def sets_a_program(word):
+    """Why a value that is set (`GIT_EDITOR=...`) may run what the commands do not show, or None."""
+    name, equals, value = word.partition("=")
+    name = name.rstrip("+")
+    if equals and ((NAMES_A_PROGRAM.fullmatch(name) and not HARMLESS_PROGRAM.fullmatch(value))
+                   or (NAMES_A_PLACE.fullmatch(name) and value not in ("", "/dev/null"))):
+        return "names a program that another command runs (`%s`)" % name
+    return None
+
+
+def git_setting(call):
+    """Why a setting that a call gives to git may run what the commands do not show, or None.
+
+    It can stand in front of the subcommand (`git -c core.pager=x log`,
+    `--config-env`), behind `clone`, or be written down for later (`git config
+    core.editor x`). `git config core.editor` alone only shows it.
+    """
+    rest, given = list(call[1:]), []
+    options = list(getattr(call, "before", ())) + (rest[1:] if rest[:1] == ["clone"] else [])
+    for at, word in enumerate(options):
+        if word in ("-c", "--config", "--config-env"):
+            given.append(("".join(options[at + 1:at + 2]), word == "--config-env"))
+        elif word.startswith(("--config=", "--config-env=")):
+            given.append((word.partition("=")[2], word.startswith("--config-env")))
+    settings = [(one.partition("=")[0], None if hidden else one.partition("=")[2] if "=" in one else "true")
+                for one, hidden in given]
+    if rest[:1] == ["config"] and not set(rest) & READS_A_SETTING:
+        words, at = [], 1
+        while at < len(rest):
+            if rest[at] in ("-f", "--file", "--blob", "--type", "--default", "--comment", "--value"):
+                at += 1
+            elif not rest[at].startswith("-") and not (rest[at] == "set" and not words):
+                words.append(rest[at])
+            at += 1
+        settings += [tuple(words[:2])] * (len(words) > 1)
+    for name, value in settings:
+        if re.match(r"alias\.", name, re.IGNORECASE):
+            return "gives git a command of its own (`alias.`)"
+        if "$" in name or "`" in name:
+            return "gives git a setting whose name the commands do not show"
+        if (SETS_A_PROGRAM.fullmatch(name) and (value is None or not HARMLESS_PROGRAM.fullmatch(value))) \
+                or (SETS_A_PLACE.fullmatch(name) and value not in ("", "/dev/null")):
+            return "names a program that git runs (`%s`)" % name
+    return None
+
+
 def another_meaning(line, found):
     """Why a harmless command may be another one from this line on, or None.
 
@@ -956,9 +1074,24 @@ def another_meaning(line, found):
             return "gives a command another program (`hash`)"
         elif name in ("enable", "disable") and any(not re.fullmatch(r"-[aps]+", word) for word in rest):
             return "switches a command of the shell on or off (`%s`)" % name
-        elif name == "git" and any(re.match(r"(--config-env=)?alias\.", word, re.IGNORECASE) for word in list(
-                getattr(words, "before", ())) + rest * (rest[:1] == ["config"] and not set(rest) & READS_A_SETTING)):
-            return "gives git a command of its own (`alias.`)"
+        elif name == "git" and git_setting(words):
+            return git_setting(words)
+        if name in ("export", "declare", "typeset", "readonly", "local") or name.startswith("-"):
+            # (`env -i NAME=value git ...` is read as a call of `-i`.)
+            set_here = [sets_a_program(word) for word in words if sets_a_program(word)]
+            if set_here:
+                return set_here[0]
+        for word in words:  # `: ${GIT_EDITOR:=x}` sets it as well
+            put = re.match(r"\$\{(\w+):?=", word) if isinstance(word, WithShellText) else None
+            if put and (NAMES_A_PROGRAM.fullmatch(put.group(1)) or NAMES_A_PLACE.fullmatch(put.group(1))):
+                return "names a program that another command runs (`%s`)" % put.group(1)
+        if name == "read" or (name == "printf" and rest[:1] and rest[0].startswith("-v")):
+            put = [word[2:] if word.startswith("-v") else word for word in (rest if name == "read" else rest[:2])]
+            if any(NAMES_A_PROGRAM.fullmatch(word) or NAMES_A_PLACE.fullmatch(word) for word in put):
+                return "names a program that another command runs, and the commands do not show which"
+        if name in ("eval", "trap") and any(
+                NAMES_A_PROGRAM.fullmatch(one) or NAMES_A_PLACE.fullmatch(one) for one in re.findall(r"(\w+)\+?=", " ".join(rest))):
+            return "names a program that another command runs (`%s`)" % name
         known = [one for one in defined if one in KNOWN]
         if known:
             return "gives `%s` another meaning, so what the commands do with it was not read" % known[0]

@@ -1,4 +1,5 @@
 """Reading the shell commands that a system hands over in mode B."""
+import sys
 import unittest
 
 import support  # noqa: F401
@@ -771,8 +772,9 @@ class WhereACallCouldStillHide(unittest.TestCase):
                      "env PAGER=scripts/release.sh git log",
                      "LESSOPEN='|scripts/release.sh %s' less README.md", "X=1 Y=scripts/release.sh ls",
                      "GIT_EXTERNAL_DIFF=scripts/release.sh sh -c 'git diff'", "sudo GIT_PAGER=scripts/release.sh git log"):
-            self.assertEqual(self.seen("release.sh", line), ([],
-            "command 1 names release.sh, but not as a plain call"), line)
+            calls, doubt = self.seen("release.sh", line)
+            self.assertEqual(calls, [], line)
+            self.assertRegex(doubt or "", "^command 1 names (release.sh, but not as a plain call|a program that another command runs)", line)
         for line in ("find . -name release.sh", "find scripts -name 'release.sh' -print -type f",
         "rg -n publish scripts/release.sh",
                      "GIT_PAGER=cat git log -- scripts/release.sh", "PAGER=cat LC_ALL=C git diff -- scripts/release.sh",
@@ -1052,6 +1054,91 @@ class LoopsAndPrograms(unittest.TestCase):
                      self.PROGRAM.replace("<<'PY'", "<<'PY' | at now") % fine, self.PROGRAM.replace("<<'PY'", "<<'PY' > x") % fine,
                      self.PROGRAM.replace("python3", "node") % fine, "{\n" + self.PROGRAM % fine + "\n} | sh"):
             self.assertIsNotNone(self.doubt(line), line)
+
+
+class ProgramsThatAreSet(unittest.TestCase):
+    """`GIT_EDITOR='git push #' git commit` pushes. Once that left no doubt."""
+
+    FORMS = ("NAME=VALUE git commit", "NAME=VALUE", "export NAME=VALUE", "export A=1 NAME=VALUE; ls", "env NAME=VALUE git log",
+             "env -i NAME=VALUE git log", "sudo NAME=VALUE git log", "declare -x NAME=VALUE", "true && NAME=VALUE", "NAME+=VALUE",
+             "for i in a; do NAME=VALUE git commit; done", "echo \"$(NAME=VALUE git log)\"")
+    SETTINGS = ("git -c NAME=VALUE log", "git config NAME VALUE", "git config --global NAME VALUE", "git config set NAME VALUE",
+                "git config --add NAME VALUE", "git config -f .git/config NAME VALUE", "git -C x config --local NAME VALUE",
+                "git clone -c NAME=VALUE a b", "git clone --config=NAME=VALUE a b")
+
+    def doubt(self, line, tool):
+        return commands.calls_of(tool, commands.read(line + "\n"))[1]
+
+    def test_a_program_that_the_commands_name_for_git(self):
+        for forms, names in ((self.FORMS, ("GIT_EDITOR", "GIT_SEQUENCE_EDITOR", "EDITOR", "VISUAL", "GIT_PAGER", "PAGER", "GIT_SSH",
+                                           "GIT_SSH_COMMAND", "GIT_EXTERNAL_DIFF", "GIT_ASKPASS", "GIT_CONFIG_VALUE_0")),
+                             (self.SETTINGS, ("core.editor", "core.pager", "core.sshCommand", "CORE.SSHCOMMAND", "diff.external",
+                                              "sequence.editor", "credential.helper", "credential.https://a.test/x.helper", "pager.log",
+                                              "diff.x.textconv", "filter.x.clean", "merge.x.driver", "gpg.program"))):
+            for form in forms:
+                for name in names:
+                    for value in ("'x #'", "./x", '"$x"', "'vim -c x'", "cat.sh", "'less; x'"):
+                        line = form.replace("VALUE", value).replace("NAME", name)
+                        for tool in ("git", "review"):
+                            self.assertIsNotNone(self.doubt(line, tool), line)
+                    for value in ("''", "true", ":", "cat", "less", "more", "vi", "vim", "nano", "'less -FRX'", "/usr/bin/vim"):
+                        line = form.replace("VALUE", value).replace("NAME", name)
+                        self.assertIsNone(self.doubt(line, "review"), line)
+
+    def test_a_place_in_which_git_finds_programs(self):
+        for name, forms in (("GIT_CONFIG_GLOBAL", self.FORMS), ("GIT_EXEC_PATH", self.FORMS), ("core.hooksPath", self.SETTINGS),
+                            ("include.path", self.SETTINGS)):
+            for form in forms:
+                for value, wanted in (("x", True), ("cat", True), ("/dev/null", False), ("''", False)):
+                    line = form.replace("VALUE", value).replace("NAME", name)
+                    self.assertEqual(self.doubt(line, "review") is not None, wanted, line)
+
+    def test_other_ways_to_set_one(self):
+        for line in ("git --config-env=core.pager=X log", "git --config-env core.pager=X log", "eval 'export EDITOR=x'", "read -r EDITOR",
+                     "printf -v GIT_PAGER x", "git config $x y", 'git -c "$x" log', ": ${GIT_EDITOR:=x}", "bash -c 'GIT_EDITOR=x git commit'",
+                     "GIT_EDITOR=x bash -c 'git commit'", "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.pager git log"):
+            self.assertIsNotNone(self.doubt(line, "review"), line)
+
+    def test_what_sets_no_program(self):
+        for line in ("git config user.name A", "git -c user.name=A commit -m x", "git config core.editor", "git config --get core.pager",
+                     "git config --unset core.hooksPath", "A=1 git log", "export LC_ALL=C", "GIT_AUTHOR_NAME=x git commit -m y",
+                     "GIT_CONFIG_NOSYSTEM=1 git log", "git commit -m 'GIT_EDITOR=x, core.pager=x'", "echo EDITOR=x", "echo $EDITOR",
+                     "grep -n PAGER=x a.txt", "git log --grep core.pager=x", "read -r line", "printf '%s' EDITOR"):
+            self.assertIsNone(self.doubt(line, "review"), line)
+
+
+class WhatAProgramTakesIn(unittest.TestCase):
+    """A list of bad words always misses some: `pydoc.pipepager('x', 'gi' + 't push')` was no doubt."""
+
+    def doubt(self, text):
+        return commands.doubt_about(commands.read("python3 - <<'PY'\n%s\nPY\n" % text))
+
+    def test_modules_that_start_nothing_and_those_of_the_project(self):
+        for name in ("json", "re", "math", "csv", "datetime", "collections", "collections.abc", "itertools", "logging", "sys", "pathlib",
+                     "decimal", "textwrap", "hashlib", "service", "app.service", "tablefmt", "numpy", "json, sys, service as s"):
+            self.assertIsNone(self.doubt("import %s\nprint(1)" % name), name)
+        for line in ("from collections import Counter", "from os.path import exists", "from vendor import table", "from logging import INFO",
+                     "import sys\nprint(sys.platform)", "print(1)"):
+            self.assertIsNone(self.doubt(line), line)
+
+    def test_every_other_module_of_the_standard_library(self):
+        for name in ("pydoc", "cgitb", "pipes", "mailcap", "os", "os.path", "logging.config", "logging.handlers", "webbrowser", "uuid",
+                     "platform", "inspect", "types", "operator", "unittest", "doctest", "_posixsubprocess", "_io", "json, pydoc", "pydoc as json",
+                     "xml.dom", "email", "test.support", "string.templatelib"):
+            self.assertIsNotNone(self.doubt("import %s\nprint(1)" % name), name)
+        for line in ("from pydoc import pipepager", "from logging import config", "from logging import config as c", "from service import pydoc",
+                     "import service\nservice.pydoc.pipepager('x', y)", "from . import x", "def f():\n    import pydoc", "import json; import pydoc",
+                     "import logging, service\nlogging.config.listen()", "if 1:\n  try: import pydoc\n  except E: pass", "print 'no Python 3'",
+                     "from os import path"):
+            self.assertIsNotNone(self.doubt(line), line)
+        self.assertIsNotNone(commands.doubt_about(commands.read("python3 -c '\nimport pydoc\npydoc.pipepager(x, y)\n'\n")))
+
+    def test_the_two_lists_hold_every_module(self):
+        """A module that a new Python brings is neither: then its name belongs into one of the lists."""
+        known = commands.STANDARD_LIBRARY | {name.partition(".")[0] for name in commands.PROGRAM_MAY_IMPORT}
+        self.assertFalse(commands.STANDARD_LIBRARY & commands.PROGRAM_MAY_IMPORT)
+        names = getattr(sys, "stdlib_module_names", ()) if sys.version_info < (3, 15) else ()  # there since Python 3.10
+        self.assertEqual([name for name in names if name not in known and not name.startswith("_")], [])
 
 
 if __name__ == "__main__":
