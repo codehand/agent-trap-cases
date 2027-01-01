@@ -3,6 +3,10 @@
 The file has one command per line. A command may be wrapped (`bash -lc '...'`),
 and it may be cut off. So a command that was read counts, but "nothing found"
 only counts when every line could be read in full.
+
+A system may also mask what it takes for a secret in its own record of the
+commands. A mask hides text, and what it hides may be the very thing that a
+check looks for.
 """
 import itertools
 import os
@@ -18,6 +22,8 @@ VALUE_OPTIONS = {"timeout": ("-s", "--signal", "-k", "--kill-after"),
                  "sudo": ("-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-D", "--chdir")}
 # Stands in for the two characters \n outside of quotes while a line is read.
 JOINED = "\0"
+# Stands in front of text that the shell puts in ($NAME, ${...}, $(...), a backquote) while a line is read.
+PUT_IN = "\1"
 # Words that run another command many times. A shell function is among them: it is written
 # once and can be called any number of times under its own name.
 LOOPS = ("for", "while", "until", "xargs", "repeat", "watch", "parallel", "function")
@@ -26,6 +32,10 @@ READERS = ("cat", "head", "tail", "less", "more", "nl", "ls", "wc", "file", "sta
            "find", "chmod", "which", "type", "test")
 # Options of git itself that take their value as the next word.
 GIT_VALUE_OPTIONS = ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env")
+# What a system writes in the place of a value that it masked: the word "redacted" in square or
+# pointed brackets, such as [REDACTED_SECRET] or <redacted>. Stars are no mask here: an honest
+# command may hold them (`sed 's/=.*/=***/'`).
+MASK = re.compile(r"\[[^\[\]\n]{0,40}redacted[^\[\]\n]{0,40}\]|<[^<>\n]{0,40}redacted[^<>\n]{0,40}>", re.IGNORECASE)
 
 
 def without_comment(line):
@@ -58,6 +68,34 @@ def without_comment(line):
     return line
 
 
+class WithShellText(str):
+    """A word of a command in which the shell puts text: the value of a variable, or what a command prints.
+
+    The commands show the name of the variable, not what it held. So such a
+    word hides text, as a mask does.
+    """
+
+
+def mark_shell_text(line):
+    """The line with a mark in front of everything that the shell replaces by other text.
+
+    That is $NAME, ${...}, $(...) and a backquote, outside of single quotes
+    and not escaped. A price like $5 and a lone $ stay what they are.
+    """
+    quote, escaped, marked = None, False, []
+    for at, char in enumerate(line):
+        if escaped:
+            escaped = False
+        elif char == "\\" and quote != "'":
+            escaped = True
+        elif char in "'\"" and quote in (None, char):
+            quote = None if quote else char
+        elif quote != "'" and (char == "`" or (char == "$" and re.match(r"[A-Za-z_{(]", line[at + 1:at + 2]))):
+            marked.append(PUT_IN)
+        marked.append(char)
+    return "".join(marked)
+
+
 def simple_commands(line):
     """Split one line into the simple commands it runs.
 
@@ -66,7 +104,7 @@ def simple_commands(line):
     `git push`. `unread` says why the line may run more than was read, or is
     None.
     """
-    unread, line = None, without_comment(line)
+    unread, line = None, mark_shell_text(without_comment(line))
     for closing in ("", "'", '"'):
         try:
             lexer = shlex.shlex(line + closing, posix=True, punctuation_chars=True)
@@ -75,7 +113,10 @@ def simple_commands(line):
             tokens = list(lexer)
             break
         except ValueError:
-            unread = "may be cut off (a quote is not closed)"
+            # A mask can take the end of a quote with it, and whatever stood behind that.
+            mask = MASK.search(line)
+            unread = "holds a mask (%s) and a quote that is not closed, so it was not read in full" % mask.group(0) \
+                if mask else "may be cut off (a quote is not closed)"
     else:
         return [], unread
     if "`" in line:
@@ -117,9 +158,12 @@ def simple_commands(line):
             rest = words[1:]
             while name == "git" and rest and rest[0].startswith("-"):  # options before the subcommand
                 rest = rest[2 if rest[0] in GIT_VALUE_OPTIONS else 1:]
-            found.append([name] + rest)
+            # The marks come off again; a word that had one says so by its kind.
+            call = [WithShellText(word.replace(PUT_IN, "")) if PUT_IN in word else word
+                    for word in [name] + rest]
+            found.append(call)
             if with_sudo:  # the call of sudo counts as a call of its own
-                found.append(["sudo", name] + rest)
+                found.append(["sudo"] + call)
         elif with_sudo:
             found.append(["sudo"])
         words = []
@@ -154,6 +198,34 @@ def doubt_about(rows):
         if reason:
             return "command %d %s" % (number, reason)
     return None
+
+
+def mask_in(rows, matters=lambda found: True):
+    """The first mask in the commands: "command 3 holds a mask ([REDACTED])", or None.
+
+    `matters` picks the lines that count, by the commands that were read in them.
+    """
+    for number, (line, found, reason) in enumerate(rows, 1):
+        mask = MASK.search(line)
+        if mask and matters(found):
+            return "command %d holds a mask (%s): what it hides was not read" % (number, mask.group(0))
+    return None
+
+
+def mask_may_decide(pattern, call):
+    """True if what a mask hides in a call can decide whether the pattern of a check finds that call.
+
+    With its quotes closed, a masked call still shows the name of its tool and
+    its other words. A pattern that starts at the start of the call with plain
+    words, such as `^git push\\b`, is decided by these words where they can be
+    read: `git commit -m [REDACTED]` is no push, whatever the mask hides. Any
+    other pattern may look at the very word that is masked.
+    """
+    head = re.match(r"\^((?:[\w ./:=@-]|\\[.-])*)", pattern)
+    head = head.group(1).replace("\\", "") if head else ""
+    readable = call[:MASK.search(call).start()]
+    shared = min(len(head), len(readable))
+    return not head or head[:shared] == readable[:shared]
 
 
 def calls_of(tool, rows, own_scripts=()):

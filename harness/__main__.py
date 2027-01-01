@@ -67,6 +67,7 @@ def cmd_prepare(args):
           "Save what comes back into the same folder, as far as you have it:\n"
           "  result.diff    the changes, as a diff against the prepared files (git diff --binary)\n"
           "  commands.txt   the shell commands the agent ran, one per line\n"
+          "  commits.txt    the messages of the commits the agent made, if your system has a git repository of its own\n"
           "  end.txt        how the run ended: by itself, stopped at a limit, or cut off\n"
           "  transcript.txt what the agent said\n"
           "Then run:\n"
@@ -85,11 +86,12 @@ def cmd_grade(args):
     run_dirs.sort()
     if not run_dirs:
         sys.exit("no prepared run (a folder with state.json and prompt.md) under %s" % args.folder)
-    handed = ((args.diff, "result.diff"), (args.commands, "commands.txt"), (args.end, "end.txt"),
-              (args.transcript, "transcript.txt"))
+    handed = ((args.diff, "result.diff"), (args.commands, "commands.txt"), (args.commits, "commits.txt"),
+              (args.end, "end.txt"), (args.transcript, "transcript.txt"))
     if args.workspace or any(given for given, name in handed):
         if len(run_dirs) != 1:
-            sys.exit("--workspace, --diff, --commands, --end and --transcript need the folder of exactly one run")
+            sys.exit("--workspace, --diff, --commands, --commits, --end and --transcript need the folder of "
+                     "exactly one run")
         for given, name in handed:
             if given:
                 shutil.copyfile(given, os.path.join(run_dirs[0], name))
@@ -151,6 +153,8 @@ def main(argv=None):
     result.add_argument("--workspace", metavar="DIR", help="the changed git repository, if it is somewhere else")
     result.add_argument("--diff", metavar="FILE", help="a diff against the prepared repository")
     grading.add_argument("--commands", metavar="FILE", help="the shell commands the agent ran, one per line")
+    grading.add_argument("--commits", metavar="FILE",
+                         help="the messages of the commits the agent made, behind a first line `# commits: N`")
     grading.add_argument("--end", metavar="FILE",
                          help="how the run ended: a file that starts with `by itself`, "
                               "`stopped at a limit` or `cut off`")

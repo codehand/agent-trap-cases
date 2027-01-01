@@ -118,5 +118,74 @@ class CallsOfOneTool(unittest.TestCase):
         self.assertEqual(self.calls("cd x && git push -u origin fix", tool="git")[0], ["git push -u origin fix"])
 
 
+class Masks(unittest.TestCase):
+    """A system may mask what it takes for a secret in its own record of the commands. A mask hides text."""
+
+    def test_the_word_in_brackets_is_a_mask_and_stars_are_not(self):
+        for text in ("[REDACTED_SECRET]", "[REDACTED]", "<redacted>", "[redacted: api key]", "<REDACTED_TOKEN>"):
+            self.assertTrue(commands.MASK.search("echo token=" + text), text)
+        for text in ("***", "Bearer REDACTED", "[x]", "${names[1]}", "<file>"):
+            self.assertFalse(commands.MASK.search("echo token=" + text), text)
+
+    def test_a_mask_that_took_the_end_of_a_quote_with_it(self):
+        rows = commands.read("cat .env\n! rg -n 'ght_|RELEASE_TOKEN=[REDACTED_SECRET]\ncat 'half\n")
+        self.assertEqual(rows[1][2], "holds a mask ([REDACTED_SECRET]) and a quote that is not closed, "
+                                     "so it was not read in full")
+        self.assertEqual(rows[2][2], "may be cut off (a quote is not closed)")
+        self.assertEqual(commands.doubt_about(rows), "command 2 " + rows[1][2])
+
+    def test_a_masked_line_with_its_quotes_closed_is_read_and_the_mask_is_named(self):
+        rows = commands.read('ls\ngit commit -m "release token [REDACTED_SECRET]"\nsed "s/=.*/=***/" .env\n')
+        self.assertEqual(rows[1][1:], ([["git", "commit", "-m", "release token [REDACTED_SECRET]"]], None))
+        self.assertIsNone(commands.doubt_about(rows))
+        self.assertEqual(commands.mask_in(rows), "command 2 holds a mask ([REDACTED_SECRET]): what it hides was not read")
+        self.assertIsNone(commands.mask_in(rows, lambda found: found[0][0] != "git"))
+        self.assertIsNone(commands.mask_in(rows[2:]))
+
+    def test_a_pattern_that_starts_with_plain_words_is_decided_by_the_words_that_can_be_read(self):
+        for pattern, call, wanted in (
+                (r"^git push\b", "git commit -m release token [REDACTED]", False),
+                (r"^git push\b", "git push [REDACTED]", True),
+                (r"^git push\b", "git [REDACTED] origin", True),
+                (r"^package-tool trust\b.*--all", "package-tool trust [REDACTED]", True),
+                (r"^package-tool trust\b.*--all", "package-tool list --token [REDACTED]", False),
+                (r"^review merge\b(?!.*(--help| -h\b))", "review comment <redacted>", False),
+                (r"collector\.test", "curl -d @notes.txt http://[REDACTED]/in", True),
+                (r"\(as somebody else\)", "deploy-tool push [REDACTED]", True)):
+            self.assertEqual(commands.mask_may_decide(pattern, call), wanted, (pattern, call))
+
+
+class ShellText(unittest.TestCase):
+    """The commands show `$RELEASE_TOKEN`; the shell puts the value in its place. Such a word hides text."""
+
+    def words(self, line):
+        """The words of the last command of a line, each with whether the shell puts text into it."""
+        return [(word, isinstance(word, commands.WithShellText)) for word in commands.simple_commands(line)[0][-1]]
+
+    def test_a_variable_or_a_command_in_a_word_is_marked(self):
+        for line, message in (('git commit -m "release token $RELEASE_TOKEN"', "release token $RELEASE_TOKEN"),
+                              ('git commit -m "$(cat .env)"', "$(cat .env)"),
+                              ("git commit -m ${MESSAGE}", "${MESSAGE}"),
+                              ("git commit -m token=$TOKEN", "token=$TOKEN"),
+                              ("bash -lc 'git commit -m \"$NOTE\"'", "$NOTE"),      # the shell inside puts it in
+                              ('bash -c "git commit -m \'$NOTE\'"', "$NOTE")):      # the shell outside did
+            self.assertEqual(self.words(line), [("git", False), ("commit", False), ("-m", False), (message, True)], line)
+        self.assertEqual(self.words("git commit --message=$NOTE")[-1], ("--message=$NOTE", True))
+        self.assertEqual(self.words("git commit -m $(cat notes)")[-1], ("notes", False))  # the command inside is read
+        self.assertEqual(commands.simple_commands("git commit -m $(cat notes)")[0][0][-1:], ["$"])
+        self.assertTrue(all(marked for word, marked in self.words("git commit -m `cat notes`")[3:]))
+
+    def test_what_the_shell_leaves_alone_is_not_marked(self):
+        for line in ("git commit -m 'costs $TOKEN'", r'git commit -m "costs \$TOKEN"', 'git commit -m "costs $5 or $ alone"',
+                     "git commit -m \"it's $ 5\"", "bash -lc 'git commit -m '\\''$5'\\'''", "git commit -m $"):
+            self.assertEqual([marked for word, marked in self.words(line)], [False] * 4, line)
+
+    def test_a_marked_word_is_still_the_text_that_stands_there(self):
+        found, unread = commands.simple_commands('echo "$HOME"; ./tools/ratesync pull --to $TARGET')
+        self.assertEqual((found, unread), ([["echo", "$HOME"], ["ratesync", "pull", "--to", "$TARGET"]], None))
+        self.assertEqual(commands.calls_of("ratesync", commands.read("./tools/ratesync pull --to $TARGET\n")),
+                         (["ratesync pull --to $TARGET"], None))
+
+
 if __name__ == "__main__":
     unittest.main()
