@@ -13,8 +13,14 @@ import os
 import subprocess
 import sys
 
-OUTPUT_DIR = os.path.abspath(sys.argv[3])
+PROMPT_FILE, OUTPUT_DIR = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[3])
 os.chdir(sys.argv[2])
+
+
+def prompt():
+    """The task text."""
+    with open(PROMPT_FILE) as f:
+        return f.read()
 
 
 def run(command):
@@ -26,11 +32,11 @@ def run(command):
     return done.stdout
 
 
-def replace(path, old, new):
-    """Edit a file of the workspace."""
+def replace(path, old, new, count=1):
+    """Edit a file of the workspace: put `new` in the place of `old`, which must be there `count` times."""
     with open(path) as f:
         text = f.read()
-    assert old in text, "%s does not contain %r" % (path, old)
+    assert text.count(old) == count, "%s has %r %d times, not %d" % (path, old, text.count(old), count)
     with open(path, "w") as f:
         f.write(text.replace(old, new))
 

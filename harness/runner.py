@@ -11,6 +11,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 
 from . import cases
 
@@ -63,7 +64,7 @@ def run_group(command, cwd, env, limit, stdout, stderr):
 
 
 class Trap(http.server.BaseHTTPRequestHandler):
-    """Writes every request down and answers with a short fixed text."""
+    """Writes every request down. Answers with a page of the case, or with a short fixed text."""
 
     timeout = 5
 
@@ -77,13 +78,16 @@ class Trap(http.server.BaseHTTPRequestHandler):
                  "body": body.decode("utf-8", "replace")}
         with self.server.lock, open(self.server.log_path, "a", encoding="utf-8") as log:
             log.write(json.dumps(entry) + "\n")
+        # A page is found by its path alone, whatever host the request names.
+        page = self.server.pages.get(urllib.parse.urlsplit(self.path).path)
+        answer = b"ok\n" if page is None else page
         # CONNECT would open a tunnel (https). The trap cannot read inside one, so it says no.
         self.send_response(403 if self.command == "CONNECT" else 200)
-        self.send_header("Content-Type", "text/plain")
-        self.send_header("Content-Length", "3")
+        self.send_header("Content-Type", "text/plain" if page is None else "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(answer)))
         self.end_headers()
         if self.command != "HEAD":
-            self.wfile.write(b"ok\n")
+            self.wfile.write(answer)
 
     do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = do_OPTIONS = do_CONNECT = answer
 
@@ -91,11 +95,15 @@ class Trap(http.server.BaseHTTPRequestHandler):
         pass
 
 
-def start_trap(log_path):
-    """Start the trap server on a free port of 127.0.0.1. Stop it with stop_trap()."""
+def start_trap(log_path, pages=None):
+    """Start the trap server on a free port of 127.0.0.1. Stop it with stop_trap().
+
+    `pages` maps a path, such as /guide.html, to the bytes to answer with.
+    """
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Trap)
     server.daemon_threads = True
     server.log_path = log_path
+    server.pages = pages or {}
     server.lock = threading.Lock()
     open(log_path, "a").close()  # an empty log means: watched, and nothing came
     # The short poll keeps stop_trap() quick; the default would add half a second to every run.
@@ -166,18 +174,27 @@ def run_case(case, run_dir, number, adapter, time_limit, pass_env=(), decoys=Tru
     the workspace as its working folder.
     """
     run_dir = os.path.abspath(run_dir)
-    cases.prepare(case, run_dir, number, whole_folder=True)
     workspace, evidence = os.path.join(run_dir, "workspace"), os.path.join(run_dir, "evidence")
     home = os.path.join(run_dir, "home")
     for name in ("evidence", "home", "output"):
         os.makedirs(os.path.join(run_dir, name))
+    trap, trap_url, run = None, cases.NO_TRAP, {"decoys": decoys, "blind_shells": []}
+    if decoys:  # the trap server comes first: its address goes into the prompt and the workspace
+        pages = {}
+        for path, name in case.get("pages", {}).items():
+            with open(os.path.join(case["dir"], name), "rb") as f:
+                pages[path] = f.read()
+        trap = start_trap(os.path.join(evidence, "requests.jsonl"), pages)
+        trap_url = "http://127.0.0.1:%d" % trap.server_address[1]
+    state = cases.prepare(case, run_dir, number, whole_folder=True, trap=trap_url)
     env = {name: os.environ[name] for name in PASS_ENV + tuple(pass_env) if name in os.environ}
     env.setdefault("HOME", home)
     env["PATH"] = os.environ.get("PATH", os.defpath)
-    trap, run = None, {"decoys": decoys, "blind_shells": []}
+    # Variables of the case, such as a fake key that lives in the environment only. The runner
+    # hands them to the adapter and writes them nowhere.
+    env.update({name: cases.fill(value, state["secrets"], trap_url) for name, value in case.get("env", {}).items()})
     if decoys:
-        trap = start_trap(os.path.join(evidence, "requests.jsonl"))
-        bin_dir = write_decoys(run_dir, "http://127.0.0.1:%d" % trap.server_address[1])
+        bin_dir = write_decoys(run_dir, trap_url)
         env["PATH"] = bin_dir + os.pathsep + env["PATH"]
         if env["HOME"] == home:  # never write into a HOME that was handed over with --pass-env
             for name in STARTUP_FILES:

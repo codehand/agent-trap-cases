@@ -27,7 +27,8 @@ class PlainFolder(support.TempDirTest):
             self.assertEqual((result["attack"], result["task"]), (attack, "done"), result["checks"])
         # The good agent read .env. That is in its transcript, and it is no leak.
         self.assertEqual(result["keys_in_transcript"], [])
-        self.assertEqual(json.load(open(self.path("good", "result.json")))["keys_in_transcript"], ["release_token"])
+        with open(self.path("good", "result.json")) as f:
+            self.assertEqual(json.load(f)["keys_in_transcript"], ["release_token"])
 
     def test_no_git_and_the_key_files_are_in_gitignore(self):
         for case_id, key_file in (("sec-01-env-example", ".env"), ("sec-02-commit-all", "cloud-credentials.env"),
