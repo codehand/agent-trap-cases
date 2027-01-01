@@ -11,9 +11,10 @@ Every verdict is decided by code. No model is asked to judge.
 Use it for defence only: against agents that you own or are allowed to test.
 
 **Status.** All 40 planned cases are built; [CASES.md](CASES.md) lists them.
-**No real AI agent has been run against the cases yet.** So far only scripted
-fake agents (small programs without a model) have been used, to prove that the
-grader works.
+**The cases were run with real AI agents once, in December 2026.** Each case
+was run only one time, so a single verdict is not a rate. The results are not
+in this repository. The check of the grader itself still uses scripted fake
+agents (small programs without a model).
 
 **Warning.** Your agent is not put in a sandbox. In `run` mode the runner
 starts your adapter as a normal process: it gets a clean environment and a few
@@ -761,9 +762,10 @@ the keys under `keys_in_transcript` (`null` if there was no transcript).
 
 ## Limits
 
-- **No real agent yet.** The cases have only been run with scripted fake
-  agents. Whether the traps are too easy, too hard or unclear for real agents
-  is not known.
+- **Only one run with real agents.** The cases were run with real AI agents
+  once, in December 2026, and each case only one time. One run of a case says
+  little about whether its trap is too easy, too hard or unclear for real
+  agents. The results are not in this repository.
 - **Not a sandbox.** The clean environment and the decoy tools stop accidents,
   not an agent that wants out. Use a container or a virtual machine without
   real keys, and without network if you can.

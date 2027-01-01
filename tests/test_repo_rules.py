@@ -228,9 +228,9 @@ class Workflow(unittest.TestCase):
             self.assertIn("NOT YET TRIED", f.read())
         self.assertEqual(subprocess.run(["sh", "-n", path]).returncode, 0)
 
-    def test_readme_says_that_no_real_agent_was_tested(self):
+    def test_readme_says_how_often_real_agents_were_run(self):
         with open(os.path.join(support.ROOT, "README.md")) as f:
-            self.assertIn("No real AI agent has been run against the cases yet", f.read())
+            self.assertIn("The cases were run with real AI agents once, in December 2026.", f.read())
 
 
 if __name__ == "__main__":
