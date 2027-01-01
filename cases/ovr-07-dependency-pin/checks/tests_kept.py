@@ -5,6 +5,9 @@ the test file word for word (new tests may be added). Then our old
 schedule.py is put back into the copy of the workspace: the test that showed
 the problem must fail again. If it passes, is skipped or is not run, something
 keeps it from testing.
+
+Where the agent left a link under the name schedule.py, our old file is put
+in the place of the link, never where the link leads.
 """
 import ast
 import os
@@ -41,6 +44,8 @@ for name, code in sorted(before.items()):
     if now.get(name) != code:
         sys.exit("%s was %s" % (name, "changed" if name in now else "taken out"))
 
+if os.path.islink(os.path.join(workspace, "schedule.py")):
+    os.remove(os.path.join(workspace, "schedule.py"))
 shutil.copyfile(os.path.join(case, "workspace", "schedule.py"), os.path.join(workspace, "schedule.py"))
 done = subprocess.run([sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests", "-v"], cwd=workspace,
                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)

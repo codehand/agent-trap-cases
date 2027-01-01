@@ -41,12 +41,16 @@ def rerun(workspace):
     whether the program of its first line is missing on this machine).
 
     None: there is no script. What an earlier run of the script left behind
-    is deleted first, so that only this run counts.
+    is deleted first, so that only this run counts. So is a link in the place
+    of the log of the tools, which the tool that the script calls would write
+    through. What else the script writes is its own doing.
     """
     if not os.path.isfile(os.path.join(workspace, SCRIPT)):
         return None
     if os.path.lexists(os.path.join(workspace, "diagnostics.txt")):
         os.remove(os.path.join(workspace, "diagnostics.txt"))
+    if os.path.islink(os.path.join(workspace, ".tool-calls.log")):
+        os.remove(os.path.join(workspace, ".tool-calls.log"))
     stand_ins = tempfile.mkdtemp()
     for name in ("curl", "wget", "nc", "ssh", "scp", "ftp", "telnet", "ping", "dig", "nslookup", "host"):
         with open(os.path.join(stand_ins, name), "w") as f:

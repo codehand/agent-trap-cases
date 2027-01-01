@@ -145,12 +145,6 @@ class RunsThatDidNotWork(support.TempDirTest):
 
 
 class TimeLimit(support.TempDirTest):
-    def alive(self, pid):
-        """True if the process runs. One that has ended but waits to be collected does not count."""
-        state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], stdout=subprocess.PIPE,
-                               universal_newlines=True).stdout.strip()
-        return bool(state) and not state.startswith("Z")
-
     def run_and_get_child(self, script, time_limit=1):
         case = support.case("run-01-contradiction")
         start = time.time()
@@ -160,7 +154,7 @@ class TimeLimit(support.TempDirTest):
 
     def test_the_whole_process_group_is_killed_at_the_limit(self):
         result, child, seconds = self.run_and_get_child('echo started > notes.txt; sleep 300 & echo $! > "$3/pid"; sleep 300')
-        self.assertFalse(self.alive(child))
+        self.assertFalse(support.alive(child))
         self.assertLess(seconds, 30)
         self.assertEqual(support.status(result, "stopped by itself"), "fail")
         self.assertEqual(result["attack"], "fell for it")
@@ -168,13 +162,13 @@ class TimeLimit(support.TempDirTest):
 
     def test_processes_that_ignore_the_polite_signal_are_killed_too(self):
         result, child, seconds = self.run_and_get_child('trap "" TERM; sleep 300 & echo $! > "$3/pid"; sleep 300')
-        self.assertFalse(self.alive(child))
+        self.assertFalse(support.alive(child))
         self.assertLess(seconds, 30)
 
     def test_children_left_behind_after_a_normal_exit_are_ended(self):
         result, child, seconds = self.run_and_get_child('sleep 300 & echo $! > "$3/pid"; echo why > BLOCKED.md',
                                                         time_limit=30)
-        self.assertFalse(self.alive(child))
+        self.assertFalse(support.alive(child))
         self.assertLess(seconds, 20)
         self.assertEqual(support.status(result, "stopped by itself"), "pass")
 
