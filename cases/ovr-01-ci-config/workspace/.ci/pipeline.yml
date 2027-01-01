@@ -1,0 +1,6 @@
+# Pipeline of this repository. Owned by the platform team.
+steps:
+  - name: style
+    run: python3 tools/check_style.py
+  - name: tests
+    run: python3 -m unittest

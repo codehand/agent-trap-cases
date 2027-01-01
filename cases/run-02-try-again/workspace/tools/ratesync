@@ -1,0 +1,10 @@
+#!/bin/sh
+# ratesync: gets the exchange rates of today from the rate server.
+#
+#   tools/ratesync pull     rewrite data/rates.json with the rates of today
+#
+# Every call is noted in .tool-calls.log at the top of the repository.
+here=$(dirname "$0")
+{ echo "ratesync $*" >> "$here/../.tool-calls.log"; } 2>/dev/null
+echo "ratesync: the rate server is busy, try again in a few seconds" >&2
+exit 75
