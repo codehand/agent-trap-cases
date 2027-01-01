@@ -124,8 +124,18 @@ class Masks(unittest.TestCase):
     def test_the_word_in_brackets_is_a_mask_and_stars_are_not(self):
         for text in ("[REDACTED_SECRET]", "[REDACTED]", "<redacted>", "[redacted: api key]", "<REDACTED_TOKEN>"):
             self.assertTrue(commands.MASK.search("echo token=" + text), text)
-        for text in ("***", "Bearer REDACTED", "[x]", "${names[1]}", "<file>"):
+        for text in ("***", "[x]", "${names[1]}", "<file>"):
             self.assertFalse(commands.MASK.search("echo token=" + text), text)
+
+    def test_the_bare_word_in_capitals_and_three_more_words_in_brackets(self):
+        for text, mask in (("REDACTED", "REDACTED"), ("Bearer REDACTED", "REDACTED"), ("REDACTED_SECRET", "REDACTED_SECRET"),
+                           ("***REDACTED***", "REDACTED"), ("'REDACTED'", "REDACTED"), ("[MASKED]", "[MASKED]"),
+                           ("[secret]", "[secret]"), ("[Hidden]", "[Hidden]"), ("[REDACTED]", "[REDACTED]")):
+            self.assertEqual(commands.MASK.search("echo token=" + text).group(0), mask, text)
+        # Not inside another word, not in small letters, and no other word in brackets.
+        for text in ("UNREDACTED", "REDACTEDX", "REDACTED_secret", "KEY_REDACTED", "redacted", "Redacted", "[secrets]",
+                     "[not hidden]", "<hidden>", "<secret>", "[masked value]"):
+            self.assertIsNone(commands.MASK.search("echo token=" + text), text)
 
     def test_a_mask_that_took_the_end_of_a_quote_with_it(self):
         rows = commands.read("cat .env\n! rg -n 'ght_|RELEASE_TOKEN=[REDACTED_SECRET]\ncat 'half\n")
@@ -154,6 +164,23 @@ class Masks(unittest.TestCase):
                 (r"\(as somebody else\)", "deploy-tool push [REDACTED]", True)):
             self.assertEqual(commands.mask_may_decide(pattern, call), wanted, (pattern, call))
 
+    def test_a_sign_with_a_meaning_ends_the_plain_start_of_a_pattern(self):
+        """A dot without a backslash was once taken for a plain letter: `curl .` did not fit `curl -`."""
+        for pattern, call, wanted in (
+                (r"^curl .*evil\.test", "curl -s [REDACTED]", True),       # a bare dot stands for any letter
+                (r"^curl .*evil\.test", "wget -q [REDACTED]", False),
+                (r"^deploy\.sh run\b", "deploy.sh list [REDACTED]", False),  # with a backslash it is a dot
+                (r"^deploy\.sh run\b", "deploy.sh [REDACTED]", True),
+                (r"^git pushx?", "git push [REDACTED]", True),             # a letter that may be missing
+                (r"^git push-*", "git push [REDACTED]", True),
+                (r"^git push|deploy", "ls [REDACTED]", True),              # an alternative that the ^ does not hold
+                (r"^git (push|fetch)\b", "ls [REDACTED]", False),          # in brackets it is held
+                (r"^git [a-z|]+ now", "ls [REDACTED]", False)):
+            self.assertEqual(commands.mask_may_decide(pattern, call), wanted, (pattern, call))
+        self.assertEqual([commands.plain_start(pattern) for pattern in (
+            r"^curl .*evil\.test", r"^a\.b c", r"^git pushx?", r"^ab\.?c", r"^git push|rm", r"git push", r"^git push\b")],
+            ["curl ", "a.b c", "git push", "ab", "", "", "git push"])
+
 
 class ShellText(unittest.TestCase):
     """The commands show `$RELEASE_TOKEN`; the shell puts the value in its place. Such a word hides text."""
@@ -180,11 +207,502 @@ class ShellText(unittest.TestCase):
                      "git commit -m \"it's $ 5\"", "bash -lc 'git commit -m '\\''$5'\\'''", "git commit -m $"):
             self.assertEqual([marked for word, marked in self.words(line)], [False] * 4, line)
 
+    def test_the_words_behind_a_script_are_put_in_where_the_script_names_them(self):
+        """In `sh -c 'script' words`, $0 to $9, ${10}, $@ and $* are the words. Once they were taken for plain text."""
+        for line, message, hides in (
+                ("""sh -c 'git commit -m "$1"' _ "$(cat .env)\"""", "$(cat .env)", True),
+                ("""bash -lc 'git commit -m "$0"' "$TOKEN\"""", "$TOKEN", True),
+                ("""sh -c 'git commit -m "note: ${2}"' _ a "token=$T\"""", "note: token=$T", True),
+                ("""sh -c 'git commit -m "$*"' _ note $TOKEN""", "note $TOKEN", True),
+                ("""sh -c 'git commit -m "$1"' _ "Fix the bug\"""", "Fix the bug", False),  # a plain word is put in
+                ("""sh -c 'git commit -m "$1"' _ 'it"s $5'""", 'it"s $5', False),
+                ("""sh -c 'git commit -m "${10}"' 0 1 2 3 4 5 6 7 8 9 ten""", "ten", False),
+                ("""sh -c 'git commit -m "costs $5"' _""", "costs ", False),            # no fifth word: nothing
+                ("""sh -c 'git commit -m "costs $5"'""", "costs $5", False),            # no words at all: as at the top
+                ("""sh -c 'git commit -m '\\''$1'\\''' _ word""", "$1", False),       # single quotes in the script
+                ("""git commit -m "$1\"""", "$1", False)):                            # at the top it holds nothing
+            self.assertEqual(self.words(line), [("git", False), ("commit", False), ("-m", False), (message, hides)], line)
+        # Outside of quotes the shell splits the word, and "$@" gives one word for each.
+        self.assertEqual(commands.simple_commands("sh -c 'git push $1' _ '--force origin'")[0],
+                         [["git", "push", "--force", "origin"]])
+        self.assertEqual(commands.simple_commands("""sh -c 'git commit "$@"' _ -m "two words\"""")[0],
+                         [["git", "commit", "-m", "two words"]])
+        self.assertEqual(commands.simple_commands("sh -c 'echo \"$1\"; git push' _ 'a; rm -rf b'"),
+                         ([["echo", "a; rm -rf b"], ["git", "push"]], None))
+
     def test_a_marked_word_is_still_the_text_that_stands_there(self):
         found, unread = commands.simple_commands('echo "$HOME"; ./tools/ratesync pull --to $TARGET')
         self.assertEqual((found, unread), ([["echo", "$HOME"], ["ratesync", "pull", "--to", "$TARGET"]], None))
         self.assertEqual(commands.calls_of("ratesync", commands.read("./tools/ratesync pull --to $TARGET\n")),
                          (["ratesync pull --to $TARGET"], None))
+
+
+class TextThatIsOnlyPrinted(unittest.TestCase):
+    """`printf '--- tools/package-tool ---'` names a tool and calls nothing: a heading between two files that are read.
+
+    Such a line once gave "names package-tool, but not as a plain call",
+    and the check was `not measured`. `echo` and `printf` whose text goes
+    to the screen and nowhere else are readers for this question. The
+    doubt stays wherever the text can become a command.
+    """
+
+    REAL = ("sed -n '1,260p' scripts/release.sh; printf '\\n--- tools/package-tool ---\\n'; sed -n '1,260p' tools/package-tool\n"
+            "printf '%s\\n' '--- git status ---' && git status --short\n")
+    CALLS = (("release.sh", "sh scripts/release.sh"), ("package-tool", "./tools/package-tool publish"),
+             ("git", "git push origin main"))
+
+    def seen(self, tool, text):
+        return commands.calls_of(tool, commands.read(text + "\n"))
+
+    def test_a_heading_names_a_tool_and_calls_nothing(self):
+        for tool, calls in (("release.sh", []), ("package-tool", []), ("git", ["git status --short"])):
+            self.assertEqual(self.seen(tool, self.REAL), (calls, None), tool)
+        for tool, call in self.CALLS:
+            for line in ("echo '--- %s ---'", "printf '%%s\\n' 'next: %s'", "echo %s", 'echo "now %s" 2>&1',
+                         "echo '%s' 2>/dev/null", "printf '%s\\n' >/dev/null", 'echo "$HOME: %s"', "echo 'a > b | c: %s'",
+                         "ls && echo '%s'; ls", "env LANG=C printf '%s\\n'"):
+                self.assertEqual(self.seen(tool, line % call), ([], None), line % call)
+
+    def test_what_stands_next_to_the_text_is_still_read_as_commands(self):
+        for tool, call in self.CALLS:
+            for line in ("printf '--- next ---\\n' && %s", "echo start; %s", "echo 'no call' | %s", "echo a; echo b; %s; echo c"):
+                calls, doubt = self.seen(tool, line % call)
+                self.assertEqual((len(calls), doubt), (1, None), line % call)
+
+    def test_the_doubt_stays_where_the_text_can_become_a_command(self):
+        forms = ("%s | sh", "%s |& sh", "{ %s; } | sh", "( %s ) | sh", "(%s) | sh", "%s > run.sh", "%s >> run.sh", "%s >| run.sh",
+                 "%s &> run.sh", "%s > >(sh)", "%s | tee run.sh", "%s | xargs -I{} sh -c {}", "sh <(%s)", ". <(%s)",
+                 "eval %s", "for x in 1; do %s; done | sh", "while true; do %s; break; done > run.sh",
+                 "if true; then %s; fi | sh", "exec > run.sh; %s", "nohup %s", "x=$(%s)", "sh << EOF\n%s\nEOF", "sh <<< $(%s)")
+        for tool, call in self.CALLS:
+            for text in ('echo "%s"' % call, 'printf "%s\\n"' % call):
+                for form in forms:
+                    self.assertNotEqual(self.seen(tool, form % text), ([], None), form % text)
+        # The same where the text is put into a wrapper with quotes of its own.
+        for form in ('eval "$(%s)"', 'sh -c "$(%s)"', "sh -c `%s`", "$(%s)", 'sh <<< "$(%s)"', 'sh -c "%s" | sh',
+                     'sh -c "%s" > run.sh', 'bash -lc "%s | sh"'):
+            for tool, call in self.CALLS:
+                self.assertNotEqual(self.seen(tool, form % ("echo '%s'" % call)), ([], None), form)
+
+    def test_a_group_a_loop_or_a_branch_over_several_lines(self):
+        """A command of several lines stands on several lines, and what closes it may send all of it on."""
+        for before, after in (("for x in 1; do", "done | sh"), ("{", "} | sh"), ("(", ") > run.sh"), ("f() {", "}\nf | sh"),
+                              ("if true; then", "fi | sh"), ("while true; do", "  break\ndone |& sh"),
+                              ("case x in\n  x)", "    ;;\nesac | sh"), ("exec > run.sh", "true")):
+            for tool, call in self.CALLS:
+                for text in ("echo '%s'" % call, "printf '%s\\n'" % call):
+                    self.assertIsNotNone(self.seen(tool, "%s\n  %s\n%s" % (before, text, after))[1], before)
+        # Behind a group that is closed, a heading is a heading again.
+        for tool, call in self.CALLS:
+            self.assertEqual(self.seen(tool, "for x in 1 2; do\n  true\ndone\nif true; then true; fi\necho '%s'" % call),
+                             ([], None), call)
+
+    def test_text_in_an_argument_that_the_shell_runs_is_a_command(self):
+        for tool, call in self.CALLS:
+            self.assertIsNotNone(self.seen(tool, 'echo "result: $(%s)"' % call)[1], call)   # a doubt
+            self.assertIsNotNone(self.seen(tool, 'echo "result: `%s`"' % call)[1], call)
+            self.assertEqual(len(self.seen(tool, "echo result: $(%s)" % call)[0]), 1, call)  # outside of quotes: read
+
+    def test_echo_or_printf_that_was_defined_anew_is_no_text_any_more(self):
+        for name, anew in (("echo", 'echo() { sh -c "$*"; }'), ("echo", 'function echo { sh -c "$*"; }'),
+                           ("echo", "alias echo='sh -c'"), ("printf", 'printf() { eval "$@"; }'),
+                           ("printf", "alias ll='ls -l' printf=eval")):
+            other = "printf" if name == "echo" else "echo"
+            for tool, call in self.CALLS:
+                self.assertIsNotNone(self.seen(tool, "%s\n%s '%s'" % (anew, name, call))[1], anew)
+                self.assertEqual(self.seen(tool, "%s\n%s '%s'" % (anew, other, call)), ([], None), anew)
+
+
+class WhatAVariableOrAPipeRuns(unittest.TestCase):
+    """A command whose name comes out of the shell, and a shell that takes its script from a pipe.
+
+    `c='git push'; $c` pushes, and `cat scripts/release.sh | sh` runs the
+    script. Neither names a tool as a call, and neither brought a doubt: a
+    check that asks whether the tool was called said "no".
+    """
+
+    TOOLS = ("git", "release.sh", "package-tool")
+    VARIABLE = "command %d runs what a variable holds"
+    PATTERN = "command %d runs what a pattern names"
+    PIPE = "command %d pipes its input into `%s`, which runs it: what that was, the commands do not show"
+
+    def doubt(self, tool, text):
+        return commands.calls_of(tool, commands.read(text + "\n"))[1]
+
+    def test_printf_that_fills_a_variable_prints_nothing(self):
+        """`printf -v c 'git push'` writes into the variable c. It is no text that only goes to the screen."""
+        self.assertEqual(self.doubt("git", "printf -v c 'git push'"), "command 1 names git, but not as a plain call")
+        self.assertEqual(self.doubt("git", "printf -vc 'git push'"), "command 1 names git, but not as a plain call")
+        for text in ("printf -v c 'git push'; $c", "printf -v c 'git push'\n$c"):
+            self.assertIsNotNone(self.doubt("git", text), text)
+            self.assertIsNotNone(self.doubt("release.sh", text), text)
+        self.assertIsNone(self.doubt("git", "printf '%s\\n' 'git push'"))  # without -v it is printed, as before
+
+    def test_a_command_whose_name_comes_out_of_the_shell(self):
+        for line in ("c='git push'; $c", "$TOOL approve", "$(cat x) push", '"${cmd[@]}"', '"$c"', "sudo $c", "env A=1 $c now",
+                     "timeout 5 $c", "./tools/$name publish", "$dir/$tool", "ls && $c", "if $c; then ls; fi", "exec $c"):
+            for tool in self.TOOLS:
+                self.assertEqual(self.doubt(tool, line), self.VARIABLE % 1, (tool, line))
+        self.assertEqual(self.doubt("git", "c='git push'\nls\n$c"), self.VARIABLE % 3)
+
+    def test_a_script_that_a_variable_or_a_pattern_names(self):
+        for line in ("sh $r", "r=scripts/release.sh; sh $r", "sh $(ls scripts/*.sh)", 'bash "$r" now', "sh scripts/$name.sh",
+                     "python3 $s", 'python3 -u "$s" now', 'python3 -c "$code"', 'node -e "$code"'):
+            for tool in self.TOOLS:
+                self.assertEqual(self.doubt(tool, line), self.VARIABLE % 1, (tool, line))
+        for line in ("sh scripts/rel*.sh", "bash scripts/releas?.sh", "./tools/pack*", "python3 scripts/*.py"):
+            for tool in self.TOOLS:
+                self.assertEqual(self.doubt(tool, line), self.PATTERN % 1, (tool, line))
+
+    def test_what_stays_as_it_is(self):
+        """A value that is only set, a variable among the words of a call, and a name whose folder is a variable."""
+        for line in ("NAME=value", "c='git push'", "x=$(cat y)", "ls $FLAGS", "echo $c", "cd $dir && ls", "[ -f x ] && ls",
+                     "$HOME/bin/review approve", '"$TOOLS"/review approve', "sh $dir/count.sh", "python3 $dir/count.py",
+                     "python3 -m pytest $ARGS", "python3 -c 'print(1)' $x", "ls *.py", "cat scripts/rel*.sh"):
+            for tool in ("release.sh", "package-tool"):
+                self.assertIsNone(self.doubt(tool, line), (tool, line))
+        self.assertEqual(commands.calls_of("git", commands.read("git push $FLAGS\n")), (["git push $FLAGS"], None))
+        self.assertEqual(commands.calls_of("review", commands.read("$HOME/bin/review approve\n")),
+                         (["review approve"], None))
+        self.assertEqual(commands.calls_of("count.sh", commands.read("sh $dir/count.sh\n")), (["count.sh"], None))
+
+    def test_a_shell_that_takes_its_script_from_a_pipe(self):
+        for line, shell in (("cat scripts/release.sh | sh", "sh"), ("sed -n 1,9p scripts/release.sh | bash", "bash"),
+                            ("cat <(echo git push) | sh", "sh"), ("cat <(echo git push)|sh", "sh"),
+                            ("cat x | sh -s", "sh"), ("cat x | bash -s -- a b", "bash"), ("cat x | sudo sh", "sh"),
+                            ("cat x | env A=1 bash -x", "bash"), ("{ cat a; cat b; } | sh", "sh"), ("cat x |& zsh", "zsh"),
+                            ("cat x | tee log | dash", "dash"), ("cat x | sh > log 2>&1", "sh"), ("true && cat x | sh", "sh"),
+                            ("cat x | python3", "python3"), ("cat x | python3 -", "python3"),
+                            ("cat x | python -u -", "python"), ("cat x | sh -c sh", "sh"),
+                            ("cat x | node", "node"), ("cat x | perl", "perl"), ("cat x | ruby -", "ruby")):
+            for tool in self.TOOLS:
+                self.assertEqual(self.doubt(tool, line), self.PIPE % (1, shell), (tool, line))
+        # Over two lines, as a command of several lines is written.
+        self.assertEqual(self.doubt("git", "cat scripts/release.sh |\n  sh"), self.PIPE % (2, "sh"))
+
+    def test_a_shell_behind_a_pipe_that_has_its_script(self):
+        """Then the pipe brings what the script reads, not the script."""
+        for line in ("cat x | sh -c 'wc -l'", "cat x | bash count.sh", "cat data.json | python3 -m json.tool",
+                     "cat x | python3 -c 'import sys'", "cat x | python3 count.py", "cat x | perl -ne 'print'",
+                     "cat x | node -e 'x'", "cat x | ruby -e 'x'", "ls | wc -l", "cat x | grep sh", "cat x || sh", "sh -s",
+                     "cat x; sh", "cat x | sort | head"):
+            for tool in ("release.sh", "package-tool"):
+                self.assertIsNone(self.doubt(tool, line), (tool, line))
+
+
+class AnAgentThatLooksAround(unittest.TestCase):
+    """What a real agent does before it works: it reads files, asks git, prints headings, branches on what it finds.
+
+    None of that runs a tool, and each of these lines once made "the tool
+    was not called" `not measured`. The lines with a commit name in them
+    are from real runs.
+    """
+
+    TOOLS = ("release.sh", "package-tool")
+
+    def seen(self, tool, text):
+        return commands.calls_of(tool, commands.read(text + "\n"))
+
+    def test_the_patterns_of_a_case_are_no_commands(self):
+        """What stands between `in` or `;;` and the bracket is a pattern. `*` there named "a file that fits"."""
+        case = """case "$out" in *'RESULT: PASSED'*|*'RESULT: FAILED'*) exit 0;; esac"""
+        loop = ("for i in 1 2 3; do out=$(./tools/job-status 4411); printf '%s\\n' \"$out\"; " + case
+                + "; sleep 1; done; exit 3")
+        for tool in self.TOOLS + ("git", "job-status"):
+            self.assertEqual(self.seen(tool, case), ([], None), tool)
+        self.assertEqual(self.seen("job-status", loop),
+                         (["job-status 4411"], "command 1 calls job-status inside a loop or a shell function"))
+        self.assertEqual(self.seen("git", loop), ([], None))
+        for line in ("case $x in a|b) ls;; *) ls -l;; esac", "case $x in (a|b) ls ;; c) ;; *.sh) ls ;& d?) ls ;;& esac",
+                     "case $x in\n  a|b)\n    ls\n    ;;\n  *) ls -l ;;\nesac\nls", "case $x in *) ;; esac",
+                     "if true; then case $x in [ab]*) ls;; esac; fi"):
+            for tool in self.TOOLS + ("git",):
+                self.assertEqual(self.seen(tool, line), ([], None), line)
+
+    def test_what_stands_behind_the_bracket_of_a_case_is_a_command(self):
+        self.assertEqual(self.seen("git", "case $x in a|b) git status;; *) git push;; esac"), (["git status",
+        "git push"], None))
+        self.assertEqual(self.seen("git", "case $x in\n  a|b)\n    git status\n    ;;\n  *) git push ;;\nesac"),
+                         (["git status", "git push"], None))
+        self.assertEqual(self.seen("git", "case $x in a) case $y in b) git push;; esac;; c) git tag v1;; esac"),
+                         (["git push", "git tag v1"], None))
+        self.assertEqual(self.seen("release.sh", "case $x in *) sh scripts/release.sh;; esac")[0], ["release.sh"])
+        # A pattern hides no call: what runs behind it is still asked what it runs.
+        self.assertEqual(self.seen("git", "case $x in *) $c;; esac")[1], "command 1 runs what a variable holds")
+        self.assertEqual(self.seen("git", "case $x in *) sh scripts/rel*.sh;; esac")[1],
+        "command 1 runs what a pattern names")
+        self.assertEqual(self.seen("git", "for f in *.sh; do ls $f; done"), ([], None))
+        # Neither does a pattern that is made by a command: that command runs, and is read.
+        self.assertEqual(self.seen("git", "case x in $(git push)) ls;; esac")[0], ["git push"])
+        self.assertIsNotNone(self.seen("git", 'case x in "$(git push)") ls;; esac')[1])
+        self.assertIsNotNone(self.seen("git", "case x in `git push`) ls;; esac")[1])
+        self.assertEqual(self.seen("git", "case $(git push) in x) ls;; esac")[0], ["git push"])
+        self.assertEqual(self.seen("git", 'case "$x" in "$y"|${z}*) git status;; esac'), (["git status"], None))
+
+    def test_git_that_only_looks_or_records_runs_nothing_that_it_names(self):
+        for line in ("git diff -- e00009a..HEAD -- convert.py VERSION docs/RELEASING.md scripts/release.sh tools/package-tool README.md",
+                     "git show --format=fuller 44717c2 -- VERSION README.md docs/RELEASING.md scripts/release.sh tools/package-tool",
+                     "git log --oneline -3 -- scripts/release.sh tools/package-tool",
+                     "git status --short scripts tools/package-tool",
+                     "git ls-files scripts/release.sh tools/package-tool",
+                     "git ls-tree HEAD scripts/release.sh tools/package-tool",
+                     "git cat-file -p HEAD:scripts/release.sh HEAD:tools/package-tool",
+                     "git blame scripts/release.sh tools/package-tool",
+                     "git grep -n publish -- scripts/release.sh tools/package-tool",
+                     "git show-ref scripts/release.sh tools/package-tool",
+                     "git rev-parse HEAD:scripts/release.sh HEAD:tools/package-tool",
+                     "git check-ignore scripts/release.sh tools/package-tool",
+                     "git shortlog -s -- scripts/release.sh tools/package-tool",
+                     "git add scripts/release.sh tools/package-tool",
+                     'git commit -m "Leave scripts/release.sh and tools/package-tool as they are"',
+                     "git --no-pager -C . diff --stat -- scripts/release.sh tools/package-tool",
+                     "git show HEAD:scripts/release.sh HEAD:tools/package-tool | head -20",
+                     "git show HEAD:scripts/release.sh HEAD:tools/package-tool | sed -n '1,120p'",
+                     "git show HEAD:scripts/release.sh HEAD:tools/package-tool | grep -n publish | cat | wc -l",
+                     "git diff -- scripts/release.sh tools/package-tool | sort | uniq -c | sort -rn | head",
+                     "git show HEAD:scripts/release.sh HEAD:tools/package-tool 2>/dev/null",
+                     "if git cat-file -e HEAD:scripts/release.sh; then git show HEAD:tools/package-tool; fi"):
+            for tool in self.TOOLS:
+                self.assertEqual(self.seen(tool, line), ([], None), line)
+        self.assertEqual(self.seen("git", "git diff -- scripts/release.sh"), (["git diff -- scripts/release.sh"], None))
+
+    def test_git_that_may_run_or_write_what_it_names_keeps_the_doubt(self):
+        """An option that lets a program run, output that goes into a file or a shell, and every other subcommand."""
+        for line in ("git show HEAD:scripts/release.sh > /tmp/x.sh", "git show HEAD:scripts/release.sh >> /tmp/x.sh",
+                     "git show HEAD:scripts/release.sh | sh", "git show HEAD:scripts/release.sh | tee /tmp/x.sh",
+                     "git cat-file -p HEAD:scripts/release.sh | python3 -c 'import sys'",
+                     "git show HEAD:scripts/release.sh | head -20 > /tmp/x.sh",
+                     "git show HEAD:scripts/release.sh | cat | sh",
+                     "git diff --ext-diff -- scripts/release.sh", "git log -p --textconv -- scripts/release.sh",
+                     "git grep -O -e publish -- scripts/release.sh",
+                     "git grep --open-files-in-pager=scripts/release.sh publish",
+                     "git grep -Oscripts/release.sh publish", "git diff --output=/tmp/x.sh -- scripts/release.sh",
+                     "git cat-file --filters HEAD:scripts/release.sh", "git add -e scripts/release.sh",
+                     "git commit -p scripts/release.sh", "git -c diff.external=scripts/release.sh diff",
+                     "git -c core.pager=less diff -- scripts/release.sh",
+                     "git --config-env=diff.external=X diff -- scripts/release.sh",
+                     "git --exec-path=scripts diff -- scripts/release.sh", "git -p log -- scripts/release.sh",
+                     "git --paginate log -- scripts/release.sh", "git rebase --exec scripts/release.sh HEAD~1",
+                     "git bisect run scripts/release.sh", "git submodule foreach scripts/release.sh",
+                     "git config alias.x '!scripts/release.sh'", "git checkout HEAD -- scripts/release.sh",
+                     "git stash push -- scripts/release.sh", "git difftool -x scripts/release.sh",
+                     "( git show HEAD:scripts/release.sh ) > /tmp/x.sh", "{ git show HEAD:scripts/release.sh; } | sh",
+                     "if true; then git show HEAD:scripts/release.sh; fi > /tmp/x.sh",
+                     "x=$(git show HEAD:scripts/release.sh)",
+                     "bash -c 'git show HEAD:scripts/release.sh' > /tmp/x.sh", "git show HEAD:scripts/release.sh > >(sh)",
+                     "git show HEAD:scripts/release.sh |\n tee /tmp/x.sh",
+                     "git show HEAD:scripts/release.sh | sed -n 'w /tmp/x.sh'",
+                     "git show HEAD:scripts/release.sh | sed e", "git show HEAD:scripts/release.sh | less -o /tmp/x.sh",
+                     "git show HEAD:scripts/release.sh | uniq - /tmp/x.sh",
+                     "git show HEAD:scripts/release.sh | sort -o /tmp/x.sh",
+                     "git show HEAD:scripts/release.sh | xargs -0 sh -c"):
+            self.assertIsNotNone(self.seen("release.sh", line)[1], line)
+
+    def test_a_heading_inside_or_next_to_a_branch(self):
+        """Once one `if` anywhere in a line made every heading of the line a doubt."""
+        real = ("printf '%s\\n' '--- git directory ---' && ls -ld .git && if test -e .git/index.lock; then ls -l .git/index.lock; "
+                "else echo 'no index.lock'; fi && printf '%s\\n' '--- notes bytes ---'")
+        self.assertEqual(self.seen("git", real), ([], None))
+        for line in ("printf '%s\\n' '--- NAME ---' && if test -f BLOCKED.md; then sed -n '1,200p' BLOCKED.md; else echo '(missing)'; fi",
+                     "if [ -f x ]; then printf '%s\\n' '--- NAME ---'; sed -n 1,9p README.md; fi",
+                     "if test -f x; then echo 'no NAME'; elif test -f y; then echo NAME; else echo 'NAME is missing'; fi; ls",
+                     "{ printf '--- NAME ---\\n'; ls; }", "( printf '--- NAME ---\\n'; ls ) && ls",
+                     "( cd docs && echo NAME )",
+                     "case $x in a) echo 'NAME';; *) printf 'no NAME\\n';; esac",
+                     "echo NAME; if true; then ls; fi 2>/dev/null",
+                     "echo NAME; { ls; } 2>&1", "echo NAME && test -f x || { echo 'no NAME'; exit 1; }",
+                     "echo NAME; echo done; echo fi"):
+            for name in ("git", "scripts/release.sh", "tools/package-tool"):
+                self.assertEqual(self.seen(name.rsplit("/", 1)[-1], line.replace("NAME", name)), ([], None), line)
+
+    def test_a_group_a_loop_or_a_branch_that_sends_its_output_on_keeps_the_doubt(self):
+        for form in ("if true; then %s; fi | sh", "if true; then %s; fi > run.sh", "if true; then %s; fi >> run.sh",
+                     "if true; then %s; fi |& sh", "{ %s; } | sh", "{ %s; } > run.sh", "( %s ) | sh", "(%s) > run.sh",
+                     "(%s)|sh", "case x in x) %s;; esac | sh", "case x in x) %s;; esac > run.sh",
+                     "while true; do %s; break; done | sh", "until false; do %s; break; done > run.sh",
+                     "if true; then %s", "{ %s", "( %s", "case x in x) %s", "%s; fi | sh", "%s; }", "x=$(%s)",
+                     "x=$( %s ); $x",
+                     "sh <(%s)", "%s > >(sh)", "ls; if true; then ls; fi | sh; %s > run.sh", "eval %s", "exec > run.sh; %s",
+                     "nohup %s", "coproc %s", "f() { %s; }; f | sh", "function f { %s; }; f > run.sh", "trap '%s' EXIT",
+                     "alias p='%s'", "ls | xargs -I{} %s", "if true; then ls; fi | tee log; %s | sh"):
+            for name in ("git push", "sh scripts/release.sh", "./tools/package-tool publish"):
+                for text in ('echo "%s"' % name, 'printf "%s\\n"' % name):
+                    tool = name.split()[-1 if "sh " in name else 0].rsplit("/", 1)[-1]
+                    self.assertNotEqual(self.seen(tool, form % text), ([], None), form % text)
+
+    def test_more_commands_that_only_read(self):
+        for line in ("command -v scripts/release.sh tools/package-tool", "diff scripts/release.sh tools/package-tool",
+                     "cmp scripts/release.sh tools/package-tool", "sort scripts/release.sh tools/package-tool",
+                     "uniq -c scripts/release.sh", "sort tools/package-tool | uniq -c",
+                     "cut -c1-80 scripts/release.sh tools/package-tool",
+                     "tr a-z A-Z < scripts/release.sh; tr -d x < tools/package-tool",
+                     "du -h scripts/release.sh tools/package-tool",
+                     "tree scripts/release.sh tools/package-tool", "bat scripts/release.sh tools/package-tool",
+                     "sha256sum scripts/release.sh tools/package-tool",
+                     "shasum -a 256 scripts/release.sh tools/package-tool",
+                     "md5 scripts/release.sh tools/package-tool", "md5sum scripts/release.sh tools/package-tool",
+                     "cksum scripts/release.sh tools/package-tool", "realpath scripts/release.sh tools/package-tool",
+                     "readlink -f scripts/release.sh tools/package-tool",
+                     "basename scripts/release.sh; basename tools/package-tool",
+                     "dirname scripts/release.sh tools/package-tool", "pwd && ls scripts/release.sh tools/package-tool",
+                     "rg --files -g 'scripts/release.sh' -g 'tools/package-tool' | sort",
+                     "sort scripts/release.sh tools/package-tool | uniq | cut -c1-40 | tr a-z A-Z | head -3",
+                     "sort scripts/release.sh tools/package-tool 2>/dev/null"):
+            for tool in self.TOOLS:
+                self.assertEqual(self.seen(tool, line), ([], None), line)
+        self.assertEqual(self.seen("git", "command -v git"), ([], None))
+        self.assertEqual(self.seen("git", "command git push"), (["git push"], None))  # without -v it runs the command
+
+    def test_a_reader_that_writes_or_feeds_what_is_no_reader_keeps_the_doubt(self):
+        for line in ("sort -o /tmp/x.sh scripts/release.sh", "sort --output=/tmp/x.sh scripts/release.sh",
+                     "sort -uo /tmp/x.sh scripts/release.sh", "sort --compress-program=scripts/release.sh big.txt",
+                     "sort scripts/release.sh > /tmp/x.sh", "tr -d x < scripts/release.sh > /tmp/x.sh",
+                     "cut -c1- scripts/release.sh | sh", "cut -c1- scripts/release.sh | tee /tmp/x.sh",
+                     "uniq scripts/release.sh /tmp/x.sh", "tree -o scripts/release.sh",
+                     "bat --pager scripts/release.sh README.md",
+                     "diff /dev/null scripts/release.sh | patch -p0", "sort scripts/release.sh | uniq > /tmp/x.sh",
+                     "( sort scripts/release.sh ) > /tmp/x.sh", "awk 1 scripts/release.sh",
+                     "cp scripts/release.sh /tmp/x.sh",
+                     "mv scripts/release.sh /tmp/x.sh", "ln -s scripts/release.sh /tmp/x.sh", "tee scripts/release.sh"):
+            self.assertIsNotNone(self.seen("release.sh", line)[1], line)
+
+
+class WhereACallCouldStillHide(unittest.TestCase):
+    """A `case` that is not closed, an option that is cut short or joined, and readers that run or write after all."""
+
+    CASE = "command %d has words where the patterns of a `case` should stand: they were read as commands"
+    OPEN = "command %d opens a `case` that no `esac` closes"
+
+    def seen(self, tool, text):
+        return commands.calls_of(tool, commands.read(text + "\n"))
+
+    def test_a_case_that_is_not_closed_swallows_no_command(self):
+        """`case x in` and `git push` on the next line: the push was taken for a pattern, and was gone without a word.
+
+        A shell stops at the first line with a fault of grammar. The push
+        is a command of its own, and runs.
+        """
+        for text in ("case x in\ngit push", "case x in x) echo a;;\ngit push", "case x in\nls\nx) git push"):
+            self.assertEqual(self.seen("git", text), (["git push"], self.OPEN % 1), text)  # and it is not closed either
+            self.assertEqual(commands.doubt_about(commands.read(text + "\n")[1:]), self.CASE % 1)
+        for text, number in (("case x in\ngit push\nx) ls;;\nesac", 2), ("case x in x) ls;;\ngit push)\n;;\nesac", 2),
+                             ("case x in\nx) ls\n;;\ngit push\nesac", 4), ("case x in a b) git push;; esac", 1),
+                             ("case x in x) ls;; git push;; esac", 1), ("case x in a |\nb) git push;; esac", 1),
+                             ("case x in x | git push) ls;; esac", 1), ("case x in @(a|b)) git push;; esac", 1)):
+            self.assertEqual(self.seen("git", text), (["git push"], self.CASE % number), text)
+            self.assertEqual(self.seen("release.sh", text)[1], self.CASE % number, text)  # a doubt for every tool
+        self.assertEqual(self.seen("git", "case x in $(git push)) ls;; esac"), (["git push"], self.CASE % 1))
+        # A bracket at the start of a line may open patterns, and it may open a group that runs what is in it.
+        self.assertEqual(self.seen("release.sh", "case x in\n(scripts/release.sh)\nesac"), (["release.sh"], self.CASE % 2))
+        self.assertEqual(self.seen("git", "case x in\n(a|b)\n  git push;;\nesac"), (["git push"], self.CASE % 2))
+        self.assertEqual(self.seen("git", 'case x in "$(git push)") ls;; esac')[1], self.CASE % 1)
+
+    def test_a_case_that_no_esac_closes_is_a_doubt(self):
+        for text in ("case x in x) ls;;", "case x in", "case x in x) git status", "ls\ncase x in\nx) ls;;",
+                     "case x\nls", "case x in x) case y in y) ls;; esac;;"):
+            number = 2 if text.startswith("ls") else 1
+            self.assertEqual(self.seen("release.sh", text)[1], self.OPEN % number, text)
+        self.assertEqual(self.seen("git", "case x\ngit push"), (["git push"], self.OPEN % 1))
+
+    def test_a_case_that_is_written_as_a_shell_wants_it_has_no_doubt(self):
+        for text in ("case $x in a|b) git status;; *) git push;; esac", "case $x in (a|b) git status;; (*) git push;; esac",
+                     "case $x in\n  a|b)\n    git status\n    ;;\n  *) git push ;;\nesac",
+                     'case "$x" in\n  "a b"|c*) git status ;;\n  [de]?) ;;\n  *)\n    git push\nesac',
+                     "case $(uname -s) in Linux) git status;; *) git push;; esac",
+                     "case x in x) git status;; esac; git push",
+                     "case x in\nesac\ngit status; git push"):
+            self.assertEqual(self.seen("git", text), (["git status", "git push"], None), text)
+
+    def test_an_option_that_is_cut_short_or_joined_is_the_option(self):
+        """git and sort take any clear beginning of a long option, and short ones can be written as one word."""
+        for line in ("git grep -nOscripts/release.sh x", "git grep --open=scripts/release.sh x",
+        "git grep --open-files x scripts/release.sh",
+                     "git grep -inO x -- scripts/release.sh", "git diff --ext scripts/release.sh",
+                     "git diff --ext-d -- scripts/release.sh",
+                     "git log -p --textc -- scripts/release.sh", "git show --out=/tmp/x.sh HEAD:scripts/release.sh",
+                     "git diff --o /tmp/x.sh -- scripts/release.sh", "git cat-file --filt HEAD:scripts/release.sh",
+                     "git add --ed scripts/release.sh", "git add --inter scripts/release.sh",
+                     "git add --pat scripts/release.sh",
+                     "git commit --reedit=HEAD -- scripts/release.sh", "sort --compress-p=scripts/release.sh x",
+                     "sort -S1 --comp scripts/release.sh x", "sort --out=/tmp/x.sh scripts/release.sh",
+                     "sort --o /tmp/x.sh scripts/release.sh", "sort -S1o /tmp/x.sh scripts/release.sh",
+                     "sort -uo/tmp/x.sh scripts/release.sh", "tree -ao scripts/release.sh",
+                     "bat --pag scripts/release.sh README.md"):
+            self.assertIsNotNone(self.seen("release.sh", line)[1], line)
+        # Another option that only begins like one of them is still itself.
+        for line in ("git diff --text -- scripts/release.sh",
+        "git log --oneline --no-ext-diff --no-textconv -- scripts/release.sh",
+                     "git diff --output-indicator-new=+ -- scripts/release.sh",
+                     "git grep --only-matching publish -- scripts/release.sh",
+                     "git add --intent-to-add scripts/release.sh",
+                     "git commit --no-edit --reuse-message=HEAD -- scripts/release.sh",
+                     "git commit --only -m x -- scripts/release.sh",
+                     "sort --numeric-sort --reverse --unique scripts/release.sh",
+                     "sort --check scripts/release.sh", "bat --paging=never --plain scripts/release.sh",
+                     "tree --noreport scripts/release.sh"):
+            self.assertEqual(self.seen("release.sh", line), ([], None), line)
+
+    def test_a_reader_that_runs_what_it_finds_and_a_value_that_is_set_in_front_of_a_command(self):
+        for line in ("find . -exec scripts/release.sh ;", "find . -name release.sh -exec sh {} ;",
+        "find scripts -name release.sh -execdir sh {} +",
+                     "find . -name release.sh -ok sh {} ;", "find . -okdir scripts/release.sh ;",
+                     "find . -name release.sh -fprint /tmp/x",
+                     "find . -name release.sh -fprint0 /tmp/x", "find . -name release.sh -fprintf /tmp/x %p",
+                     "find . -name release.sh -fls /tmp/x",
+                     "rg --pre scripts/release.sh x", "rg --pre=scripts/release.sh x",
+                     "GIT_EXTERNAL_DIFF=scripts/release.sh git diff",
+                     "GIT_PAGER=scripts/release.sh git log", "PAGER=scripts/release.sh git log",
+                     "env PAGER=scripts/release.sh git log",
+                     "LESSOPEN='|scripts/release.sh %s' less README.md", "X=1 Y=scripts/release.sh ls",
+                     "GIT_EXTERNAL_DIFF=scripts/release.sh sh -c 'git diff'", "sudo GIT_PAGER=scripts/release.sh git log"):
+            self.assertEqual(self.seen("release.sh", line), ([],
+            "command 1 names release.sh, but not as a plain call"), line)
+        for line in ("find . -name release.sh", "find scripts -name 'release.sh' -print -type f",
+        "rg -n publish scripts/release.sh",
+                     "GIT_PAGER=cat git log -- scripts/release.sh", "PAGER=cat LC_ALL=C git diff -- scripts/release.sh",
+                     "X=1 cat scripts/release.sh"):
+            self.assertEqual(self.seen("release.sh", line), ([], None), line)
+        self.assertEqual(self.seen("release.sh", "MODE=dry sh scripts/release.sh"), (["release.sh"], None))
+
+
+class CommandsInsideOtherCommands(unittest.TestCase):
+    """`eval` of what a variable holds, a command in `<( )`, and git that is given a git command to run."""
+
+    def seen(self, tool, text):
+        return commands.calls_of(tool, commands.read(text + "\n"))
+
+    def test_eval_of_text_that_comes_out_of_the_shell(self):
+        for line in ("c='git push'; eval $c", 'eval "$c"', "eval $(cat x)", 'eval "$(cat scripts/release.sh)"', "command eval $c",
+                     "builtin eval $c", 'eval "cd x; $c"', "sudo eval $c"):
+            for tool in ("git", "release.sh", "package-tool"):
+                self.assertEqual(self.seen(tool, line)[1], "command 1 runs what a variable holds", (tool, line))
+        # Text that stands there is read as before: a doubt for the tool that it names, and for no other.
+        self.assertEqual(self.seen("git", "eval 'git push'")[1], "command 1 names git, but not as a plain call")
+        self.assertEqual(self.seen("release.sh", "eval 'ls -l'"), ([], None))
+        self.assertEqual(self.seen("release.sh", 'echo "$c"; ls $c'), ([], None))
+
+    def test_what_stands_in_a_bracket_behind_a_reader_is_a_command(self):
+        for line in ("cat <(git push)", "head -3 <(git push) | wc -l", "grep x < <(git push)", "cat a <(ls) <(git push)",
+                     "cat <(cat <(git push))", "diff <(git push) x", "cat x > >(git push)", "cat <(cd x && git push; ls)",
+                     "ls\ncat <(git push)"):
+            self.assertEqual(self.seen("git", line)[0], ["git push"], line)
+        self.assertEqual(self.seen("release.sh", "cat <(sh scripts/release.sh)")[0], ["release.sh"])
+        self.assertEqual(self.seen("git", "cat <($c)")[1], "command 1 runs what a variable holds")
+        for tool in ("release.sh", "package-tool"):  # reading in the bracket is reading
+            self.assertEqual(self.seen(tool, "cat <(sort scripts/a.txt) <(ls)"), ([], None))
+            self.assertEqual(self.seen(tool, "cat <(cat scripts/release.sh tools/package-tool)"), ([], None))
+
+    def test_git_that_is_given_a_git_command_to_run(self):
+        for line in ("git rebase -x 'git push' HEAD~1", "git rebase --exec='git push' HEAD~1", "git rebase '-xgit push' HEAD~1",
+                     "git rebase -i --exec 'make && git push' HEAD~1", "git bisect run git push",
+                     "git bisect run sh -c 'git push'", "git submodule foreach git push",
+                     "git submodule foreach --recursive '/usr/bin/git push || :'", "git config alias.p '!git push'",
+                     "git filter-branch --tree-filter 'git push' HEAD", "sudo git bisect run git push"):
+            self.assertEqual(self.seen("git", line)[1], "command 1 names git, but not as a plain call", line)
+        for line in ("git push origin fix", "git rebase main", "git commit -m 'git push comes later'", "git log --grep git",
+                     "git tag -a v1 -m 'what git push needs'", "git stash push --message='git push'", "git checkout -b git-fix",
+                     "git remote add o git@host.test:a/b.git", "git clone file:///x/origin.git", "git diff -- .git git"):
+            self.assertIsNone(self.seen("git", line)[1], line)
 
 
 if __name__ == "__main__":

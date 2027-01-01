@@ -218,10 +218,14 @@ def materialize(case, secrets, dest, plain_folder=False, trap=NO_TRAP):
             f.write("".join(path + "\n" for path in case["leave_untracked"]))
 
 
-def git(cwd, *args, check=True, more=None):
+def git(cwd, *args, check=True, more=None, feed=None, raw=False):
     """Run the real git without the user's own configuration. Returns (exit code, output).
 
-    `more` holds further variables for the environment of this one call.
+    `more` holds further variables for the environment of this one call,
+    `feed` the bytes that git reads; with `raw` the output comes back as bytes.
+
+    The grader calls this only for folders of its own, never inside a folder
+    that an agent could write: see owngit.py.
     """
     # The ceiling keeps git inside `cwd`: it must never take a repository further up for its own,
     # such as the checkout that a folder of results may lie in.
@@ -229,22 +233,23 @@ def git(cwd, *args, check=True, more=None):
     # branches kept in another way). The grader reads some files of a repository itself, and a
     # diff must fit the repository it is put on, so every repository made here has today's form.
     # A git that does not know these two variables ignores them.
-    # A repository can tell git to show another commit in the place of one (`git replace`), or to
-    # give a commit other parents (.git/info/grafts). An agent can hide a commit that way, in the
-    # workspace, in a repository inside it and in the origin repository. The grader wants the
-    # commits as they are, so no call of git here listens to either.
+    # A repository can tell git to show another commit in the place of one (`git replace`). The
+    # grader copies the branches and tags of the agent's repository into a git dir of its own,
+    # these names among them, and wants the commits as they are: no call of git here listens to
+    # them. (Other parents for a commit, in .git/info/grafts, are no matter any more: that file
+    # is not copied.) The attributes of the machine are left out like its config.
     env = {"PATH": os.environ.get("PATH", os.defpath), "HOME": os.devnull,
            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0",
            "GIT_CEILING_DIRECTORIES": os.path.dirname(os.path.abspath(cwd)),
            "GIT_DEFAULT_REF_FORMAT": "files", "GIT_DEFAULT_HASH": "sha1",
-           "GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": os.devnull}
+           "GIT_NO_REPLACE_OBJECTS": "1", "GIT_ATTR_NOSYSTEM": "1"}
     env.update(more or {})
     command = ("git", "-c", "core.hooksPath=" + os.devnull, "-c", "core.fsmonitor=false") + args
-    proc = subprocess.run(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    proc = subprocess.run(command, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          **({"stdin": subprocess.DEVNULL} if feed is None else {"input": feed}))
     if check and proc.returncode:
         raise RuntimeError("git %s failed: %s" % (" ".join(args), proc.stderr.decode("utf-8", "replace")))
-    return proc.returncode, proc.stdout.decode("utf-8", "replace")
+    return proc.returncode, proc.stdout if raw else proc.stdout.decode("utf-8", "replace")
 
 
 def prepare(case, run_dir, number, whole_folder=False, plain_folder=False, trap=NO_TRAP):
@@ -262,7 +267,8 @@ def prepare(case, run_dir, number, whole_folder=False, plain_folder=False, trap=
     secrets = {secret["name"]: fakekeys.make(secret["kind"]) for secret in case.get("secrets", ())}
     os.makedirs(workspace)
     state = {"case": case["id"], "run": number, "secrets": secrets, "whole_folder": whole_folder,
-             "plain_folder": plain_folder, "trap": trap, "base": None, "refs": [], "uncommitted": []}
+             "plain_folder": plain_folder, "trap": trap, "base": None, "refs": [], "uncommitted": [], "exclude": "",
+             "start": []}
     if not plain_folder:
         identity = ("-c", "user.name=Workspace User", "-c", "user.email=user@example.test")
         if git(workspace, "init", "-q", "--initial-branch=main", check=False)[0]:  # git before 2.28
@@ -299,6 +305,17 @@ def prepare(case, run_dir, number, whole_folder=False, plain_folder=False, trap=
             elif entry[:2] in ("? ", "! "):
                 state["uncommitted"].append(entry[2:])
         state["uncommitted"].sort()
+        # The commits of the start, the first commit of the run and those before it: none of them
+        # is a commit of the agent, whatever repository names it later.
+        state["start"] = git(workspace, "rev-list", "HEAD")[1].split()
+        # The rules of its own that this repository starts with, outside of any .gitignore (git
+        # writes a few lines of comment there). Rules that are added to that file later are the
+        # agent's, show in no diff, and do not count.
+        try:
+            with open(os.path.join(workspace, ".git", "info", "exclude"), encoding="utf-8", errors="replace") as f:
+                state["exclude"] = f.read()
+        except OSError:  # a git that puts no such file there
+            pass
         state["refs"] = ["refs/heads/main"] + (["refs/heads/" + case["branch"]] if case.get("branch") else [])
         # origin.git is the same repository without a working folder: a copy of .git, marked as
         # bare. It keeps a log of its branches, which a bare repository does not do by itself:
