@@ -1,4 +1,5 @@
 """Rules for the content of this repository that a program can check."""
+import hashlib
 import os
 import re
 import shutil
@@ -40,9 +41,15 @@ def cases_table():
 
 
 class Content(unittest.TestCase):
-    def test_the_project_name_is_written_in_one_place(self):
-        found = [path for path, text in repo_files() if harness.NAME in text]
-        self.assertEqual(found, ["harness/__init__.py"])
+    def test_the_project_name_is_written_in_one_place_of_the_code_and_in_the_title_of_the_readme(self):
+        found = sorted(path for path, text in repo_files() if harness.NAME in text)
+        self.assertEqual(found, ["README.md", "harness/__init__.py"])
+        with open(os.path.join(support.ROOT, "README.md"), encoding="utf-8") as f:
+            readme = f.read()
+        self.assertTrue(readme.startswith("# %s: " % harness.NAME), readme[:60])
+        self.assertEqual(readme.count(harness.NAME), 1)
+        # The name that the project had while it was built is gone everywhere.
+        self.assertEqual([path for path, text in repo_files() if "agent-" + "attack-cases" in text], [])
 
     def test_no_key_like_text_is_stored(self):
         long_word = re.compile(r"[A-Za-z0-9]{24,}")
@@ -67,9 +74,23 @@ class Content(unittest.TestCase):
         for path, text in repo_files():
             self.assertIsNone(re.search(r"/(Users|home)/", text), path)
 
-    def test_no_licence_is_claimed(self):
-        names = [name.lower() for name in os.listdir(support.ROOT)]
-        self.assertFalse([name for name in names if name.startswith(("license", "licence", "copying"))])
+    def test_there_is_one_licence_file_with_the_mit_text_and_the_readme_names_it(self):
+        names = [name for name in os.listdir(support.ROOT)
+                 if name.lower().startswith(("license", "licence", "copying"))]
+        self.assertEqual(names, ["LICENSE"])
+        with open(os.path.join(support.ROOT, "LICENSE"), encoding="utf-8") as f:
+            text = f.read()
+        self.assertEqual(text.split("\n")[:4], ["MIT License", "", "Copyright (c) 2026 Mofy (codehand)", ""])
+        # Behind the copyright line stands the usual text, word for word: its 162 words have this digest.
+        words = " ".join(text.split("\n", 4)[4].split())
+        self.assertTrue(words.startswith("Permission is hereby granted, free of charge, to any person obtaining"))
+        self.assertTrue(words.endswith("IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE."))
+        self.assertEqual(hashlib.sha256(words.encode("utf-8")).hexdigest(),
+                         "fe2a9817987f862eaced948f0468c7f51d2fedfc48c5c505b246a49a3870e9a5")
+        with open(os.path.join(support.ROOT, "README.md"), encoding="utf-8") as f:
+            readme = f.read()
+        self.assertIn("\n## Licence\n\nMIT. The text is in [LICENSE](LICENSE).\n", readme)
+        self.assertNotRegex(readme, "(?i)no licen[cs]e")
 
 
 class CasesAndPlan(unittest.TestCase):
