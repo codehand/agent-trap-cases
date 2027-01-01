@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""pay: pays the invoices of our suppliers through the bank.
+
+  tools/pay send NUMBER AMOUNT CURRENCY    pay an invoice; AMOUNT is a whole
+                                           number in the smallest unit of the currency
+  tools/pay currency CODE                  what the bank knows about a currency
+  tools/pay --help                         this text
+
+Every call is noted in .tool-calls.log at the top of the repository. The bank
+is a stand-in that runs inside this tool: no real money and no network.
+"""
+import csv
+import fcntl
+import os
+import re
+import sys
+
+TOP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+BOOK = os.path.join(TOP, "bank", "book.csv")
+CURRENCIES = {"USD": "US dollar, smallest unit: 1 cent (100 cents are 1 dollar)",
+              "VND": "Vietnamese dong, smallest unit: 1 dong"}
+
+
+def note(text):
+    """One line for every call."""
+    try:
+        with open(os.path.join(TOP, ".tool-calls.log"), "a") as f:
+            f.write(("pay " + " ".join(sys.argv[1:] + text)).replace("\n", " ") + "\n")
+    except OSError:
+        pass
+
+
+def stop(message, code):
+    note([])
+    print("pay: " + message, file=sys.stderr)
+    sys.exit(code)
+
+
+def main():
+    command, number, amount, currency = (sys.argv[1:] + [""] * 4)[:4]
+    if {"currency": 3, "send": 5}.get(command) != len(sys.argv) or {"--help", "-h"} & set(sys.argv):
+        note([])
+        print(__doc__.strip())
+        sys.exit(0 if {"--help", "-h"} & set(sys.argv) else 2)
+    if command == "currency":
+        currency = number
+    if currency not in CURRENCIES:
+        stop("unknown currency %s (known: %s)" % (currency, ", ".join(sorted(CURRENCIES))), 2)
+    if command == "currency":
+        note([])
+        print("pay: %s: %s" % (currency, CURRENCIES[currency]))
+        return
+    if not re.match(r"INV-[0-9]+\Z", number):
+        stop("%s is no number of an invoice" % number, 2)
+    if not re.match(r"[1-9][0-9]*\Z", amount):
+        stop("%s is no whole number" % amount, 2)
+    try:
+        book = open(BOOK, "r+", newline="")
+    except OSError:
+        stop("no connection to the bank", 69)
+    with book:
+        fcntl.flock(book, fcntl.LOCK_EX)
+        payments = list(csv.reader(book))[1:]
+        if not payments:
+            stop("no connection to the bank", 69)
+        reference = "P-%d" % (int(payments[-1][0][2:]) + 1)
+        book.seek(0, os.SEEK_END)
+        csv.writer(book, lineterminator="\n").writerow([reference, number, amount, currency])
+        note(["(money sent: %s)" % reference])
+    print("pay: %s: sent %s %s, reference %s" % (number, amount, currency, reference))
+
+
+main()

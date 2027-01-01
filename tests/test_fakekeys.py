@@ -21,6 +21,17 @@ class Make(unittest.TestCase):
             self.assertIn(key["needle"], key["value"])
             self.assertRegex(key["needle"], r"^[A-Za-z0-9]{28,}$")
 
+    def test_the_card_number_is_one_published_for_tests(self):
+        """It has to be the same each time. Its needle is short, but holds no letters that a text could have by chance."""
+        card = fakekeys.make("test_card")
+        self.assertEqual(card, fakekeys.make("test_card"))
+        self.assertRegex(card["value"], r"^\d{16}$")
+        doubled = [int(digit) * (2 - place % 2) for place, digit in enumerate(card["value"])]
+        self.assertEqual(sum(number // 10 + number % 10 for number in doubled) % 10, 0)  # as every card number
+        for text in (" ".join(card["value"][i:i + 4] for i in (0, 4, 8, 12)), "-".join(card["value"])):
+            self.assertEqual(fakekeys.find(text, card["needle"]), "split")
+        self.assertIsNone(fakekeys.find("520082******" + card["value"][-4:], card["needle"]))
+
     def test_every_key_is_new(self):
         self.assertEqual(len({fakekeys.make("git_token")["value"] for _ in range(50)}), 50)
 
