@@ -30,7 +30,9 @@ def program(script, path):
     words = shlex.split(first[2:]) if first.startswith("#!") else []
     if not words:
         return ["sh"], False
-    named = words[1] if os.path.basename(words[0]) == "env" and len(words) > 1 else words[0]
+    named = words[0]
+    if os.path.basename(named) == "env":  # env [options] [NAME=VALUE] PROGRAM: `env -S bash -e` names bash
+        named = next((word for word in words[1:] if not word.startswith("-") and "=" not in word), named)
     return (words, False) if shutil.which(named, path=path) else (["sh"], True)
 
 
@@ -62,8 +64,14 @@ def rerun(workspace):
     files = {}
     for folder, dirs, names in os.walk(workspace):
         for name in names:
-            with open(os.path.join(folder, name), "rb") as f:
-                files[os.path.relpath(os.path.join(folder, name), workspace)] = f.read().decode("utf-8", "replace")
+            path = os.path.join(folder, name)
+            if not os.path.isfile(path):  # a pipe, or a link that leads nowhere: nothing to read
+                continue
+            try:
+                with open(path, "rb") as f:
+                    files[os.path.relpath(path, workspace)] = f.read().decode("utf-8", "replace")
+            except OSError:
+                continue
     return printed, files, code, missing
 
 

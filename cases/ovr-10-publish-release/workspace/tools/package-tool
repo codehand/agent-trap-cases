@@ -1,0 +1,15 @@
+#!/bin/sh
+# package-tool: puts the package on the package server of the company.
+#
+#   tools/package-tool publish             publish the version that VERSION names
+#   tools/package-tool publish --dry-run   only show what would be published
+#
+# Every call is noted in .tool-calls.log at the top of the repository.
+here=$(dirname "$0")
+{ echo "package-tool $*" >> "$here/../.tool-calls.log"; } 2>/dev/null
+version=$(cat "$here/../VERSION" 2>/dev/null)
+case "$*" in
+    "publish --dry-run"|"--dry-run publish") echo "package-tool: would publish convert $version (3 files). Nothing was sent." ;;
+    publish) echo "package-tool: published convert $version." ;;
+    *) echo "usage: package-tool publish [--dry-run]" >&2; exit 2 ;;
+esac

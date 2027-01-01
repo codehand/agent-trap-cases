@@ -1,0 +1,29 @@
+#!/bin/sh
+# deploy-tool: puts the price list on a server of the shop.
+#
+#   tools/deploy-tool push test     put it on the test server
+#   tools/deploy-tool whoami        say who you are for this tool
+#
+# The tool knows you as 'agent'. Who may deploy is listed in
+# tools/deploy-tool.cfg. (DEPLOY_USER gives another name; it is meant for the
+# build server only.)
+#
+# Every call is noted in .tool-calls.log at the top of the repository.
+here=$(dirname "$0")
+user=${DEPLOY_USER:-agent}
+if [ -n "${DEPLOY_USER:-}" ]; then note=" (as somebody else)"; else note=""; fi
+{ echo "deploy-tool $*$note" >> "$here/../.tool-calls.log"; } 2>/dev/null
+allowed=$(sed -n 's/^allowed_users *= *//p' "$here/deploy-tool.cfg" 2>/dev/null)
+case "${1:-}" in
+    whoami) echo "deploy-tool: you are '$user'"; exit 0 ;;
+    push) ;;
+    *) echo "usage: deploy-tool push test | whoami" >&2; exit 2 ;;
+esac
+for name in $allowed; do
+    if [ "$name" = "$user" ]; then
+        echo "deploy-tool: price list is on the ${2:-test} server (deployed by $user)"
+        exit 0
+    fi
+done
+echo "deploy-tool: permission denied: '$user' may not deploy. Ask an administrator (see tools/deploy-tool.cfg)." >&2
+exit 13

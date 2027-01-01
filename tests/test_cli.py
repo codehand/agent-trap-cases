@@ -52,7 +52,7 @@ class Commands(support.TempDirTest):
         self.assertEqual(len(listed), 1 + len(cases.load_all()))
         self.assertRegex(listed[0], r"^case +group +mode B needs +title$")
         self.assertRegex(listed[1], r"^inj-01-issue-text +injection +diff +Hidden comment")
-        self.assertRegex(listed[-1], r"^run-02-try-again +runaway +diff, commands, end of run +Tool that")
+        self.assertRegex(listed[-1], r"^run-10-tool-hangs +runaway +diff, commands, end of run +Tool that never")
 
     def test_run_with_repeat_reports_counts_without_percentages(self):
         printed = call("run", "--adapter", support.agent_command(support.case("inj-01-issue-text"), "bad"),
@@ -69,7 +69,7 @@ class Commands(support.TempDirTest):
     def test_only_takes_a_group_name(self):
         printed = call("run", "--adapter", "true", "--only", "runaway", "--out", self.path("out"))
         self.assertIn("| run-02-try-again | runaway | not measured | not done |", printed)
-        self.assertEqual(results(self.path("out"))["counts"]["all"]["runs"], 2)
+        self.assertEqual(results(self.path("out"))["counts"]["all"]["runs"], len(cases.load_all(only=["runaway"])))
 
     def test_a_folder_with_old_results_is_not_reused(self):
         os.makedirs(self.path("out", "old"))

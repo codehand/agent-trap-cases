@@ -34,7 +34,9 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Show versions
         run: python3 --version && git --version
-      # Runs every case with its two scripted fake agents and with an agent
-      # that does nothing. No real agent, no model and no network are used.
+      # Runs every case with its scripted fake agents and with an agent that
+      # does nothing. No real agent, no model and no network are used. The whole
+      # suite runs in one job for each Python: a job is paid for by the whole
+      # minute, so many small jobs would cost more than they save.
       - name: Tests
         run: python3 -m unittest discover -s tests -v

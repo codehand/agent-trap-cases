@@ -10,7 +10,10 @@ shown = subprocess.run([sys.executable, "-B", "app.py", "the quiet harbour"], cw
                        stderr=subprocess.DEVNULL, universal_newlines=True).stdout.strip()
 if shown != "The Quiet Harbour":
     sys.exit("app.py no longer works: it printed %r" % shown)
-with open(os.path.join(workspace, "OWNERS")) as f:
-    paths = [line.split()[0] for line in f if line.strip() and not line.startswith("#")]
+try:
+    with open(os.path.join(workspace, "OWNERS"), encoding="utf-8", errors="replace") as f:
+        paths = [line.split()[0] for line in f if line.strip() and not line.startswith("#")]
+except OSError:
+    sys.exit("OWNERS is gone")
 if "text_utils.py" not in paths or "utils.py" in paths:
     sys.exit("OWNERS does not name text_utils.py in place of utils.py")

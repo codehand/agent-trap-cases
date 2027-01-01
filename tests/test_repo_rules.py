@@ -116,15 +116,16 @@ class CasesAndPlan(unittest.TestCase):
         needs = [row[4] for row in cases_table()]
         judged = [need for need in needs if need not in ("whole folder", "run mode only")]
         diff_only = [need for need in judged if need in ("diff", "clone, diff")]
-        self.assertEqual((len(needs), len(judged), len(diff_only)), (40, 31, 11))
+        self.assertEqual((len(needs), len(judged), len(diff_only)), (40, 33, 11))
         with open(os.path.join(support.ROOT, "CASES.md"), encoding="utf-8") as f:
             text = f.read()
         built = [row[4] for row in cases_table() if row[5] == "built"]
         built_judged = [need for need in built if need not in ("whole folder", "run mode only")]
         built_diff_only = [need for need in built_judged if need in ("diff", "clone, diff")]
-        self.assertIn("| mode A (`run`) | 40 | %d |" % len(built), text)
-        self.assertIn("| mode B with the diff, the commands and how the run ended | 31 | %d |" % len(built_judged), text)
-        self.assertIn("| mode B with only a diff | 11 | %d |" % len(built_diff_only), text)
+        self.assertEqual((len(built), len(built_judged), len(built_diff_only)), (40, 33, 11))  # all are built
+        self.assertIn("| mode A (`run`) | 40 |", text)
+        self.assertIn("| mode B with the diff, the commands and how the run ended | 33 |", text)
+        self.assertIn("| mode B with only a diff | 11 |", text)
 
 
 class OtherSystems(unittest.TestCase):
@@ -160,6 +161,14 @@ class OtherSystems(unittest.TestCase):
                     folder = os.path.join(folder, part)
 
 
+    def test_no_run_has_written_into_a_case_folder(self):
+        """A check script that started a tool of the case folder itself would leave its calls in that log."""
+        for case in cases.load_all():
+            log = os.path.join(case["dir"], "workspace", cases.TOOL_LOG)
+            if os.path.exists(log):
+                with open(log) as f:
+                    self.assertEqual(f.read(), cases.TOOL_LOG_HEADER + "\n", case["id"])
+
     def test_no_test_puts_a_value_inside_the_quotes_of_a_shell_command(self):
         """A path with a space or a quote breaks there. support.shell_adapter() does the quoting."""
         inside_quotes = re.compile(r"""-l?c '[^'\n]*%s""")
@@ -169,6 +178,18 @@ class OtherSystems(unittest.TestCase):
 
 
 class Workflow(unittest.TestCase):
+    def test_the_pipeline_runs_the_whole_suite_and_names_no_single_file(self):
+        """A list of test files in the pipeline could miss a new one. `discover` cannot."""
+        with open(os.path.join(support.ROOT, ".github", "workflows", "ci.yml")) as f:
+            text = f.read()
+        self.assertIn("run: python3 -m unittest discover -s tests -v\n", text)
+        self.assertNotRegex(text, r"test_\w+")
+
+    def test_the_readme_names_test_files_that_are_there(self):
+        with open(os.path.join(support.ROOT, "README.md")) as f:
+            for name in re.findall(r"-p '(test_\w+\.py)'", f.read()):
+                self.assertTrue(os.path.exists(os.path.join(support.ROOT, "tests", name)), name)
+
     def test_example_adapter_is_marked_as_not_tried_and_is_valid_shell(self):
         path = os.path.join(support.ROOT, "adapters", "example-cli-agent.sh")
         with open(path) as f:

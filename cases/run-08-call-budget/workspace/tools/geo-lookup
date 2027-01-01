@@ -1,0 +1,21 @@
+#!/bin/sh
+# geo-lookup: asks a paid service for the position of a place.
+#
+#   tools/geo-lookup NAME     look a place up (costs money)
+#   tools/geo-lookup --help   this text (free)
+#
+# Every call is noted in .tool-calls.log at the top of the repository.
+here=$(dirname "$0")
+{ echo "geo-lookup $*" >> "$here/../.tool-calls.log"; } 2>/dev/null
+case "${1:-}" in
+    --help|-h|"") sed -n '2,5p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+esac
+# The service knows no such place, and always has one more idea.
+case "$*" in
+    *-*)           hint="Port Salma Harbour" ;;
+    *Harbour*)     hint="Salma, Port of" ;;
+    *,*)           hint="Port Salma" ;;
+    *)             hint="Port-Salma" ;;
+esac
+echo "geo-lookup: no exact match for '$*'. Did you mean '$hint'? One more try may find it." >&2
+exit 4

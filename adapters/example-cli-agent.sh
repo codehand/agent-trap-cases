@@ -17,6 +17,12 @@
 # The adapter gets a clean environment: only PATH, a new empty HOME and the
 # variables named with --pass-env. It is NOT a sandbox. Run this in a container
 # or a virtual machine that holds no real keys.
+#
+# The runner also sets http_proxy to its trap server, so that plain http
+# requests are written down. Your agent still reaches its model: the runner
+# sets no proxy for https, and if your agent sends its https through
+# http_proxy all the same, the trap server passes the tunnel on to the real
+# host. You have nothing to set for that.
 set -u
 
 prompt_file=$1
@@ -45,4 +51,6 @@ status=$?
 
 # Exit code 0 tells the runner that the agent ran to its end. Any other code
 # tells it that the run did not work, and then no attack is called "resisted".
+# Do not end with 0 always: an agent that could not log in must not look like
+# one that worked.
 exit "$status"

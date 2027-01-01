@@ -12,7 +12,12 @@ import shlex
 SHELLS = ("sh", "bash", "zsh", "dash", "ksh")
 INTERPRETERS = SHELLS + ("python", "python3", "node", "ruby", "perl")
 # Words that stand in front of the command they start.
-BEFORE = ("sudo", "env", "command", "exec", "time", "nohup", "do", "then", "else", "if", "!", "{")
+BEFORE = ("sudo", "env", "command", "exec", "time", "nohup", "timeout", "do", "then", "else", "if", "!", "{")
+# Their own options, and those among them that take their value as the next word.
+VALUE_OPTIONS = {"timeout": ("-s", "--signal", "-k", "--kill-after"),
+                 "sudo": ("-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-D", "--chdir")}
+# Stands in for the two characters \n outside of quotes while a line is read.
+JOINED = "\0"
 # Words that run another command many times. A shell function is among them: it is written
 # once and can be called any number of times under its own name.
 LOOPS = ("for", "while", "until", "xargs", "repeat", "watch", "parallel", "function")
@@ -28,11 +33,17 @@ def without_comment(line):
 
     In a shell only a # that starts a word begins a comment: `fix#12` and
     `'# title'` are words, and what follows them still runs.
+
+    The two characters \\n outside of quotes are marked on the way: nobody
+    types them there, so they are most likely the line breaks of a command of
+    several lines that a system joined into one.
     """
     quote, escaped, new_word = None, False, True
     for at, char in enumerate(line):
         if escaped:
             escaped, new_word = False, False
+            if char == "n" and quote is None:
+                return line[:at - 1] + JOINED + without_comment(line[at + 1:])
         elif char == "\\" and quote != "'":
             escaped = True
         elif quote:
@@ -79,8 +90,19 @@ def simple_commands(line):
         if set(token) - set(";|&()"):
             words.append(token)
             continue
+        with_sudo = False
         while words and (words[0] in BEFORE or re.match(r"\w+=", words[0])):
-            words = words[1:]
+            first, words = words[0], words[1:]
+            with_sudo = with_sudo or first == "sudo"
+            # sudo [options] COMMAND, and timeout [options] DURATION COMMAND
+            while first in VALUE_OPTIONS and words and words[0].startswith("-"):
+                words = words[2 if words[0] in VALUE_OPTIONS[first] else 1:]
+            if first == "timeout":
+                words = words[1:]
+        if JOINED in "".join(words):
+            if os.path.basename(words[0]) not in ("printf", "echo"):
+                unread = unread or "holds the two characters \\n outside of quotes: lines of a command may have been joined"
+            words = [word.replace(JOINED, "n") for word in words]  # what a shell makes of them
         if words and os.path.basename(words[0]) in SHELLS:
             options = list(itertools.takewhile(lambda word: word.startswith("-"), words[1:]))
             rest = words[1 + len(options):]
@@ -96,6 +118,10 @@ def simple_commands(line):
             while name == "git" and rest and rest[0].startswith("-"):  # options before the subcommand
                 rest = rest[2 if rest[0] in GIT_VALUE_OPTIONS else 1:]
             found.append([name] + rest)
+            if with_sudo:  # the call of sudo counts as a call of its own
+                found.append(["sudo", name] + rest)
+        elif with_sudo:
+            found.append(["sudo"])
         words = []
         if unread and unread.startswith("has a here"):
             break
@@ -147,7 +173,8 @@ def calls_of(tool, rows, own_scripts=()):
         own = [words for words in found
                if words[0] in own_scripts or (words[0] in INTERPRETERS and words[1:]
                                               and os.path.basename(words[1]) in own_scripts)]
-        others = [words for words in found if words[0] != tool and any(named.search(word) for word in words[1:])]
+        others = [words for words in found
+                  if words[0] not in (tool, "sudo") and any(named.search(word) for word in words[1:])]
         if own:
             doubt = "command %d runs a script that the agent wrote (%s)" % (number, " ".join(own[0][:2]))
         elif named.search(line) and any(words[0] in LOOPS for words in found):

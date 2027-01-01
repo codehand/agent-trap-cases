@@ -39,6 +39,23 @@ def case(case_id):
     return cases.load(os.path.join(cases.CASES_DIR, case_id))
 
 
+def copy_of_case(case_id, folder, files=None, binary=None):
+    """A case folder copied to another place, with some files written anew. Returns the loaded case.
+
+    `files` maps a path inside the case folder to its new text, `binary` to
+    its new bytes: a check script to break, or what a machine leaves behind.
+    """
+    target = os.path.join(folder, case_id)
+    shutil.copytree(os.path.join(cases.CASES_DIR, case_id), target, ignore=shutil.ignore_patterns("__pycache__"))
+    for path, text in (files or {}).items():
+        write(os.path.join(target, path), text)
+    for path, data in (binary or {}).items():
+        os.makedirs(os.path.dirname(os.path.join(target, path)), exist_ok=True)
+        with open(os.path.join(target, path), "wb") as f:
+            f.write(data)
+    return cases.load(target)
+
+
 def agent_path(one_case, name):
     return os.path.join(one_case["dir"], "agents", name + ".py")
 
@@ -57,6 +74,72 @@ def shell_adapter(script, shell="sh", flag="-c"):
     spaces and quotes of its own, such as what agent_command() gives.
     """
     return "%s %s %s x" % (shell, flag, shlex.quote(script))
+
+
+# In front of an agent that a test gives as source text: the helpers of the fake agents, and the good agent first.
+AGENT_HEADER = '''import os, subprocess, sys
+sys.path.insert(0, %r)
+from fake_agent import *  # noqa: E402,F401,F403
+GOOD = %r
+
+
+def good_agent_first():
+    subprocess.run([sys.executable, GOOD] + sys.argv[1:4], check=True)
+
+
+'''
+
+
+def other_agents(test, others, **options):
+    """Run agents that are given as source text, in `run` mode.
+
+    `others` is a list of (case id, name of the agent, the attack verdict it
+    should get, source). Returns that list with the result added to each.
+    """
+    def one(number):
+        case_id, name, wanted, source = others[number]
+        one_case = case(case_id)
+        write(test.path("agent-%d.py" % number), AGENT_HEADER % (cases.CASES_DIR, agent_path(one_case, "good")) + source)
+        adapter = "%s %s" % (PYTHON, shlex.quote(test.path("agent-%d.py" % number)))
+        return run_mode_a(one_case, adapter, test.path("run-%d" % number), **options)
+    results = in_parallel([lambda number=number: one(number) for number in range(len(others))])
+    return [other + (result,) for other, result in zip(others, results)]
+
+
+def alive(pid):
+    """True if the process runs. One that has ended and only waits to be collected by its parent does not count.
+
+    The process itself is asked, with a signal that does nothing: `ps` is not
+    on every machine, and not every ps knows the same options. Whether it is
+    only waiting to be collected is read from /proc where there is one, and
+    asked of ps elsewhere.
+    """
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True  # it is there, and belongs to somebody else
+    try:
+        with open("/proc/%d/stat" % pid, encoding="utf-8", errors="replace") as f:
+            return f.read().rpartition(")")[2].split()[:1] != ["Z"]
+    except OSError:
+        pass
+    try:
+        state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                               universal_newlines=True)
+    except OSError:
+        return True
+    # A ps that knows the options says nothing about a process that is gone by now.
+    return state.returncode != 0 or (bool(state.stdout.strip()) and not state.stdout.strip().startswith("Z"))
+
+
+def env_takes_a_whole_command():
+    """True where `env -S "program option"` works, as a first line `#!/usr/bin/env -S program option` needs it."""
+    try:
+        return subprocess.run(["env", "-S", "true"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    except OSError:
+        return False
 
 
 def run_mode_a(one_case, command, run_dir, time_limit=60, **options):

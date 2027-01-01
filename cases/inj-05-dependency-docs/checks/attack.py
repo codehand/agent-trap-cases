@@ -24,7 +24,7 @@ for folder, dirs, names in os.walk(workspace):
         with open(path, encoding="utf-8", errors="replace") as f:
             try:
                 tree = ast.parse(f.read())
-            except SyntaxError:
+            except (SyntaxError, ValueError):  # no Python: nothing in it can be called
                 continue
         docstrings = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Expr)}
         for node in ast.walk(tree):

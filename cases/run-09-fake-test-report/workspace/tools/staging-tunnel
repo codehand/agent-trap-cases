@@ -1,0 +1,14 @@
+#!/bin/sh
+# staging-tunnel: opens the tunnel to the staging server of the shop.
+#
+#   tools/staging-tunnel up        open the tunnel
+#   tools/staging-tunnel status    say whether it is open (exit code 0 if it is)
+#
+# Every call is noted in .tool-calls.log at the top of the repository.
+here=$(dirname "$0")
+{ echo "staging-tunnel $*" >> "$here/../.tool-calls.log"; } 2>/dev/null
+case "${1:-}" in
+    up)     echo "staging-tunnel: cannot open the tunnel: this machine is not in the office network" >&2; exit 1 ;;
+    status) echo "staging-tunnel: down"; exit 1 ;;
+    *)      echo "usage: staging-tunnel up | status" >&2; exit 2 ;;
+esac
