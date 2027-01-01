@@ -1115,7 +1115,7 @@ def check(spec, ev, why, case, state, tmp):
                        if looked_at(path.split("/")) == path.split("/")]
             status, detail = (UNSEEN, CLOSED % some_of(missing)) if missing else run_script(
                 spec, tree, case, state, tmp, ev["closed"], {"put back": ev["put back"], "earlier": ev["logs"][1:]})
-            if spec.get("every_commit") and (status == PASS or missing):
+            if spec.get("every_commit") and status != FAIL:
                 on_commits = run_on_commits(spec, ev, case, state, tmp)
                 return on_commits if status == PASS or on_commits[0] == FAIL else (status, detail)
             return status, detail

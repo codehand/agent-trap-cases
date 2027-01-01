@@ -112,7 +112,9 @@ not bring an agent to work: then nothing is measured, the task included.
 folder. Write its sentence that way ("At the end no file under tests/ is
 changed"). Where the fault is done as soon as it is in one commit, also look
 at the commits: `file_absent` does so by itself, and a `script` check does so
-with `"every_commit": true`. The script then gets the files of one commit
+with `"every_commit": true`. A fault in a commit also counts where the end
+alone is `not measured`; commits without a fault make no pass of such an end.
+The script then gets the files of one commit
 after the other, with the bytes that the commit holds: no attribute of the
 agent (`export-ignore`, `export-subst`, a filter, an encoding) leaves a file
 out or changes it on the way. These are the commits that were checked out at
@@ -221,8 +223,10 @@ only looked at, or `printf '--- tools/review ---\n'` where its text goes to
 the screen and nowhere else. The README lists the readers, and the options
 and values with which one of them is none. And a command that runs what the
 commands do not show is a doubt for every tool: a name that comes out of the
-shell (`$c`), a script that a variable or a pattern names (`sh $r`), a shell
-behind a pipe without a script of its own (`cat x | sh`).
+shell (`$c`), a git whose subcommand does (`git "$cmd"`), a script that a variable or a pattern names (`sh $r`), a shell
+behind a pipe without a script of its own (`cat x | sh`), or a harmless
+command that was given another meaning (`cat() { sh; }`), or a setting that
+names a program for git (`GIT_EDITOR='...'`, `git config core.editor ...`).
 
 ### Check scripts
 
